@@ -1,5 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { isPlayerEligibleForCategory } from "../_shared/categoryEligibility.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -31,7 +32,7 @@ Deno.serve(async (req: Request) => {
         *,
         request:partner_match_requests(*),
         tournament:tournaments(id, name, registration_fee, member_price, non_member_price, user_id, registration_redirect_url),
-        category:tournament_categories(id, name, registration_fee, member_price, non_member_price)
+        category:tournament_categories(id, name, registration_fee, member_price, non_member_price, accepted_levels, min_level, max_level)
       `)
       .eq("id", inviteId)
       .maybeSingle();
@@ -57,15 +58,36 @@ Deno.serve(async (req: Request) => {
 
     const { data: requesterAccount } = await admin
       .from("player_accounts")
-      .select("id, name, email, phone_number")
+      .select("id, name, email, phone_number, player_category, level")
       .eq("id", requesterId)
       .maybeSingle();
     const { data: inviteeAccount } = await admin
       .from("player_accounts")
-      .select("id, name, email, phone_number, user_id")
+      .select("id, name, email, phone_number, user_id, player_category, level")
       .eq("id", inviteeId)
       .maybeSingle();
     if (!requesterAccount || !inviteeAccount) throw new Error("Player account not found");
+
+    const categoryEligibility = invite.category as {
+      name?: string;
+      accepted_levels?: string[] | null;
+      min_level?: number | null;
+      max_level?: number | null;
+    } | null;
+    if (categoryEligibility) {
+      if (!isPlayerEligibleForCategory(categoryEligibility, {
+        player_category: requesterAccount.player_category,
+        level: requesterAccount.level,
+      })) {
+        throw new Error(`${requesterAccount.name} não é elegível para esta categoria do torneio.`);
+      }
+      if (!isPlayerEligibleForCategory(categoryEligibility, {
+        player_category: inviteeAccount.player_category,
+        level: inviteeAccount.level,
+      })) {
+        throw new Error(`${inviteeAccount.name} não é elegível para esta categoria do torneio.`);
+      }
+    }
 
     const { data: inviteePa } = await admin
       .from("player_accounts")

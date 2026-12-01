@@ -11,6 +11,10 @@ import { normalizePhone } from '../lib/phoneUtils';
 import { X, Plus, Search } from 'lucide-react';
 import { useI18n } from '../lib/i18nContext';
 import { recalculateSeedsByLevel } from '../lib/levelSeeding';
+import {
+  categoryHasLevelRestrictions,
+  getCategoryEligibilityError,
+} from '../lib/categoryEligibility';
 
 const sendWelcomeEmail = async (
   playerEmail: string,
@@ -154,11 +158,46 @@ export default function AddTeamModal({ tournamentId, onClose, onSuccess, lockedC
     }
   };
 
+  const assertPlayerEligibleForSelectedCategory = async (
+    playerAccountId: string | null | undefined,
+    playerName: string,
+    targetCategoryId: string | null,
+  ) => {
+    if (!targetCategoryId) return;
+    const selectedCategory = categories.find((c) => c.id === targetCategoryId);
+    if (!categoryHasLevelRestrictions(selectedCategory)) return;
+
+    if (!playerAccountId) {
+      throw new Error(
+        `${playerName}: categorias com restrição de nível exigem conta Padel1 com nível/categoria definidos.`,
+      );
+    }
+
+    const { data: account, error } = await supabase
+      .from('player_accounts')
+      .select('id, name, player_category, level')
+      .eq('id', playerAccountId)
+      .maybeSingle();
+    if (error) throw error;
+
+    const eligibilityError = getCategoryEligibilityError(
+      selectedCategory,
+      account,
+      playerName,
+    );
+    if (eligibilityError) throw new Error(eligibilityError);
+  };
+
   const createPlayer = async (playerData: typeof newPlayer1, wantsDinner = false) => {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) throw new Error('Not authenticated');
 
     const targetCategoryId = lockedCategoryId || categoryId || null;
+    if (categoryHasLevelRestrictions(categories.find((c) => c.id === targetCategoryId))) {
+      throw new Error(
+        'Não podes criar jogadores novos sem nível nesta categoria. Escolhe um jogador com nível/categoria ou define o nível na conta primeiro.',
+      );
+    }
     const candidate = {
       name: playerData.name.trim(),
       email: playerData.email.trim() || null,
@@ -316,6 +355,8 @@ export default function AddTeamModal({ tournamentId, onClose, onSuccess, lockedC
       let finalPlayer1Id = player1Id;
       let finalPlayer2Id = player2Id;
 
+      const effectiveCategoryId = lockedCategoryId || categoryId || null;
+
       if (showNewPlayer1) {
         if (!newPlayer1.name) {
           setError('Nome do Jogador 1 é obrigatório');
@@ -329,6 +370,12 @@ export default function AddTeamModal({ tournamentId, onClose, onSuccess, lockedC
         }
         finalPlayer1Id = await createPlayer(newPlayer1, player1WantsDinner);
       } else if (player1Id) {
+        const selectedP1 = players.find((p) => p.id === player1Id) || searchResults?.find((p) => p.id === player1Id);
+        await assertPlayerEligibleForSelectedCategory(
+          selectedP1?.player_account_id,
+          selectedP1?.name || 'Jogador 1',
+          effectiveCategoryId,
+        );
         finalPlayer1Id = await ensurePlayerInTournament(player1Id, player1WantsDinner);
       }
 
@@ -345,6 +392,12 @@ export default function AddTeamModal({ tournamentId, onClose, onSuccess, lockedC
         }
         finalPlayer2Id = await createPlayer(newPlayer2, player2WantsDinner);
       } else if (player2Id) {
+        const selectedP2 = players.find((p) => p.id === player2Id) || searchResults?.find((p) => p.id === player2Id);
+        await assertPlayerEligibleForSelectedCategory(
+          selectedP2?.player_account_id,
+          selectedP2?.name || 'Jogador 2',
+          effectiveCategoryId,
+        );
         finalPlayer2Id = await ensurePlayerInTournament(player2Id, player2WantsDinner);
       }
 
@@ -359,8 +412,6 @@ export default function AddTeamModal({ tournamentId, onClose, onSuccess, lockedC
         setLoading(false);
         return;
       }
-
-      const effectiveCategoryId = lockedCategoryId || categoryId || null;
 
       const { error: submitError } = await supabase.from('teams').insert([
         {

@@ -1,6 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { normalizePhone } from "../_shared/phoneUtils.ts";
+import { isPlayerEligibleForCategory } from "../_shared/categoryEligibility.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -73,10 +74,17 @@ Deno.serve(async (req: Request) => {
     let catMemberPrice = null;
     let catNonMemberPrice = null;
 
+    let categoryEligibility: {
+      name: string;
+      accepted_levels: string[] | null;
+      min_level: number | null;
+      max_level: number | null;
+    } | null = null;
+
     if (categoryId) {
       const { data: category } = await supabaseClient
         .from("tournament_categories")
-        .select("registration_fee, member_price, non_member_price, name")
+        .select("registration_fee, member_price, non_member_price, name, accepted_levels, min_level, max_level")
         .eq("id", categoryId)
         .maybeSingle();
 
@@ -85,7 +93,47 @@ Deno.serve(async (req: Request) => {
         catMemberPrice = category.member_price;
         catNonMemberPrice = category.non_member_price;
         categoryName = category.name;
+        categoryEligibility = {
+          name: category.name,
+          accepted_levels: category.accepted_levels ?? null,
+          min_level: category.min_level != null ? Number(category.min_level) : null,
+          max_level: category.max_level != null ? Number(category.max_level) : null,
+        };
       }
+    }
+
+    const assertPhoneEligible = async (
+      player: { name?: string; phone?: string } | null | undefined,
+      label: string,
+    ) => {
+      if (!categoryEligibility || !player?.phone) return;
+      const normalized = normalizePhone(player.phone);
+      if (!normalized) {
+        throw new Error(`${label} tem de ter telefone e conta Padel1 com nível/categoria para esta categoria.`);
+      }
+      const { data: account } = await supabaseClient
+        .from("player_accounts")
+        .select("id, name, player_category, level")
+        .eq("phone_number", normalized)
+        .maybeSingle();
+      if (!account) {
+        throw new Error(
+          `${player.name || label} tem de ter conta Padel1 com nível e categoria definidos para esta categoria.`,
+        );
+      }
+      if (!isPlayerEligibleForCategory(categoryEligibility, {
+        player_category: account.player_category,
+        level: account.level != null ? Number(account.level) : null,
+      })) {
+        throw new Error(
+          `${account.name || player.name || label} não é elegível para a categoria ${categoryEligibility.name}.`,
+        );
+      }
+    };
+
+    await assertPhoneEligible(player1, "Jogador 1");
+    if (!isIndividual) {
+      await assertPhoneEligible(player2, "Parceiro");
     }
 
     // Determine effective prices — category price 0 means "inherit from tournament"

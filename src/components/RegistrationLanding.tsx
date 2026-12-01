@@ -11,6 +11,10 @@ import {
   normalizePhoneKey,
 } from '../lib/phoneUtils';
 import { recalculateSeedsByLevel } from '../lib/levelSeeding';
+import {
+  categoryHasLevelRestrictions,
+  getCategoryEligibilityError,
+} from '../lib/categoryEligibility';
 import { Trophy, Calendar, Users, MapPin, Clock, CheckCircle, CreditCard, User, LogIn, ArrowRight, Phone, ChevronDown } from 'lucide-react';
 
 const sendWelcomeEmail = async (
@@ -172,37 +176,12 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
   const [player2IsMember, setPlayer2IsMember] = useState<boolean | null>(null);
   const [clubPaymentMethod, setClubPaymentMethod] = useState<string | null>(null);
 
-  const checkPlayerLevel = (account: PlayerAccount | null, category: typeof categories[0] | undefined): string | null => {
-    if (!category) return null;
-
-    const hasLevelRestriction = category.accepted_levels && category.accepted_levels.length > 0;
-    const hasRangeRestriction = category.min_level != null || category.max_level != null;
-    if (!hasLevelRestriction && !hasRangeRestriction) return null;
-
-    const playerCategory = account?.player_category;
-    const playerLevel = account?.level;
-    const playerName = account?.name || 'Jogador';
-    const errors: string[] = [];
-
-    if (hasLevelRestriction && (!playerCategory || !category.accepted_levels!.includes(playerCategory))) {
-      errors.push(`Categoria ${playerCategory || 'não definida'} — aceites: ${category.accepted_levels!.join(', ')}`);
-    }
-
-    if (hasRangeRestriction) {
-      if (playerLevel == null) {
-        errors.push('Nível numérico não definido');
-      } else {
-        if (category.min_level != null && playerLevel < category.min_level) {
-          errors.push(`Nível ${playerLevel} abaixo do mínimo ${category.min_level}`);
-        }
-        if (category.max_level != null && playerLevel > category.max_level) {
-          errors.push(`Nível ${playerLevel} acima do máximo ${category.max_level}`);
-        }
-      }
-    }
-
-    if (errors.length === 0) return null;
-    return `${playerName}: ${errors.join('; ')}. Contacte o clube organizador para mais informações.`;
+  const checkPlayerLevel = (
+    account: PlayerAccount | null,
+    category: typeof categories[0] | undefined,
+    fallbackName = 'Jogador',
+  ): string | null => {
+    return getCategoryEligibilityError(category, account, fallbackName);
   };
 
   const isIndividualFormat = () => {
@@ -635,12 +614,13 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
     }
 
     const account = await findPlayerAccountByPhone(normalizedPhone);
+    const selectedCat = categories.find(c => c.id === formData.categoryId);
 
     if (account) {
-      const selectedCat = categories.find(c => c.id === formData.categoryId);
       const partnerLevelError = checkPlayerLevel(account as PlayerAccount, selectedCat);
       if (partnerLevelError) {
         setError(partnerLevelError);
+        setPartnerFound(false);
         setPartnerLookupLoading(false);
         return;
       }
@@ -654,6 +634,22 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
       setPartnerFound(true);
       checkMembershipFor(normalizedPhone, setPlayer2IsMember);
     } else {
+      if (categoryHasLevelRestrictions(selectedCat)) {
+        setError(
+          'O parceiro tem de ter conta Padel1 com nível e categoria definidos. Contas novas sem nível não podem ser inscritas nesta categoria.',
+        );
+        setFormData(prev => ({
+          ...prev,
+          player2Phone: normalizedPhone,
+          player2Name: '',
+          player2Email: '',
+        }));
+        setPartnerFound(false);
+        setPlayer2IsMember(null);
+        setPartnerLookupLoading(false);
+        return;
+      }
+
       setFormData(prev => ({
         ...prev,
         player2Phone: normalizedPhone,
@@ -740,7 +736,23 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
 
       const selectedCat = categories.find(c => c.id === formData.categoryId);
       const currentAccount = loggedInPlayer || existingAccount;
-      const p1LevelError = currentAccount ? checkPlayerLevel(currentAccount, selectedCat) : null;
+      const restrictedCategory = categoryHasLevelRestrictions(selectedCat);
+
+      // Restricted categories require existing accounts with level/category.
+      // Creating a blank partner account (level null) used to bypass this check.
+      if (restrictedCategory && !currentAccount) {
+        setError(
+          'Precisas de uma conta de jogador com nível e categoria definidos para te inscreveres nesta categoria.',
+        );
+        setLoading(false);
+        return;
+      }
+
+      const p1LevelError = checkPlayerLevel(
+        currentAccount,
+        selectedCat,
+        formData.player1Name || 'Jogador 1',
+      );
       if (p1LevelError) {
         setError(p1LevelError);
         setLoading(false);
@@ -758,12 +770,24 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
 
         const p2Account = await findPlayerAccountByPhone(p2Normalized);
 
-        if (p2Account) {
+        if (!p2Account) {
+          if (restrictedCategory) {
+            setError(
+              'O parceiro tem de ter conta Padel1 com nível e categoria definidos. Contas novas sem nível não podem ser inscritas nesta categoria.',
+            );
+            setLoading(false);
+            return;
+          }
+        } else {
           if (p2Account.name) {
             formData.player2Name = p2Account.name;
           }
 
-          const p2LevelError = checkPlayerLevel(p2Account as PlayerAccount, selectedCat);
+          const p2LevelError = checkPlayerLevel(
+            p2Account as PlayerAccount,
+            selectedCat,
+            formData.player2Name || p2Account.name || 'Parceiro',
+          );
           if (p2LevelError) {
             setError(p2LevelError);
             setLoading(false);
@@ -838,6 +862,15 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
         });
       }
 
+      // Defense-in-depth: never enroll a freshly created blank account into a restricted category.
+      if (restrictedCategory && player1Result.isNew) {
+        setError(
+          'Contas novas sem nível não podem ser inscritas nesta categoria. Define nível/categoria no perfil primeiro.',
+        );
+        setLoading(false);
+        return;
+      }
+
       let player2Account = null;
       if (!isIndividualFormat()) {
         const player2Result = await createOrGetPlayerAccount(
@@ -847,12 +880,31 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
         );
         player2Account = player2Result.account;
 
+        if (restrictedCategory && player2Result.isNew) {
+          setError(
+            'O parceiro tem de ter conta Padel1 com nível e categoria definidos. Contas novas sem nível não podem ser inscritas nesta categoria.',
+          );
+          setLoading(false);
+          return;
+        }
+
         if (player2Result.isNew) {
           credentials.push({
             name: formData.player2Name,
             phone: formData.player2Phone.replace(/\s+/g, ''),
             password: player2Result.password || `Player${formData.player2Phone.replace(/\s+/g, '').slice(-4)}!`
           });
+        }
+
+        const p2AfterCreateError = checkPlayerLevel(
+          player2Account as PlayerAccount,
+          selectedCat,
+          formData.player2Name || 'Parceiro',
+        );
+        if (p2AfterCreateError) {
+          setError(p2AfterCreateError);
+          setLoading(false);
+          return;
         }
       }
 

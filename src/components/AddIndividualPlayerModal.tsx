@@ -6,6 +6,10 @@ import { createClient } from '@supabase/supabase-js';
 import { formatPlayerPickerLabel, isSameOrganizerPlayer } from '../lib/organizerPlayerSearch';
 import { normalizePhone } from '../lib/phoneUtils';
 import { recalculateSeedsByLevel } from '../lib/levelSeeding';
+import {
+  categoryHasLevelRestrictions,
+  getCategoryEligibilityError,
+} from '../lib/categoryEligibility';
 
 const sendWelcomeEmail = async (
   playerEmail: string,
@@ -51,6 +55,8 @@ type ExistingPlayer = {
   phone_number: string | null;
   email?: string | null;
   level?: number | null;
+  player_account_id?: string | null;
+  player_category?: string | null;
 };
 
 type PlayerInsert = {
@@ -61,6 +67,7 @@ type PlayerInsert = {
   phone_number?: string | null;
   seed: number | null;
   user_id: null;
+  player_account_id?: string | null;
   wants_dinner: boolean;
 };
 
@@ -176,16 +183,24 @@ export default function AddIndividualPlayerModal({
         .eq('organizer_id', user.id),
       supabase
         .from('player_accounts')
-        .select('name, email, phone_number, level'),
+        .select('id, name, email, phone_number, level, player_category'),
     ]);
 
-    const accountsByPhone = new Map<string, { name: string; email: string | null; phone_number: string; level: number | null }>();
+    const accountsByPhone = new Map<string, {
+      id: string;
+      name: string;
+      email: string | null;
+      phone_number: string;
+      level: number | null;
+      player_category: string | null;
+    }>();
     for (const acc of accountsResult.data || []) {
       const key = normalizePhone(acc.phone_number);
       if (key) {
         accountsByPhone.set(key, {
           ...acc,
           level: acc.level == null ? null : Number(acc.level),
+          player_category: acc.player_category ?? null,
         });
       }
     }
@@ -239,6 +254,8 @@ export default function AddIndividualPlayerModal({
         phone_number: displayPhone,
         email: displayEmail,
         level: displayLevel,
+        player_account_id: account?.id ?? null,
+        player_category: account?.player_category ?? null,
       });
     };
 
@@ -302,6 +319,27 @@ export default function AddIndividualPlayerModal({
         return;
       }
 
+      const selectedCategory = categories.find((c) => c.id === selectedCategoryId);
+      if (categoryHasLevelRestrictions(selectedCategory)) {
+        const eligibilityError = getCategoryEligibilityError(selectedCategory, {
+          name: selectedPlayer.name,
+          player_category: selectedPlayer.player_category,
+          level: selectedPlayer.level,
+        });
+        if (eligibilityError) {
+          setError(eligibilityError);
+          setLoading(false);
+          return;
+        }
+        if (!selectedPlayer.player_account_id) {
+          setError(
+            `${selectedPlayer.name}: categorias com restrição de nível exigem conta Padel1 com nível/categoria definidos.`,
+          );
+          setLoading(false);
+          return;
+        }
+      }
+
       const normalizedPhone = normalizePhone(selectedPlayer.phone_number) || null;
       const registrationConflict = await getRegistrationConflict({
         name: selectedPlayer.name,
@@ -322,6 +360,7 @@ export default function AddIndividualPlayerModal({
         phone_number: normalizedPhone,
         seed: seed === '' ? null : seed,
         user_id: null,
+        player_account_id: selectedPlayer.player_account_id || null,
         wants_dinner: wantsDinner,
       };
 
@@ -362,11 +401,13 @@ export default function AddIndividualPlayerModal({
       }
 
       const normalizedPhone = normalizePhone(formData.phone) || null;
+      const selectedCategory = categories.find((c) => c.id === selectedCategoryId);
+      let linkedAccountId: string | null = null;
 
       if (formData.phone.trim()) {
         const { data: existingAccount } = await supabase
           .from('player_accounts')
-          .select('name')
+          .select('id, name, player_category, level')
           .eq('phone_number', normalizedPhone)
           .maybeSingle();
 
@@ -375,6 +416,30 @@ export default function AddIndividualPlayerModal({
           setLoading(false);
           return;
         }
+
+        if (existingAccount) {
+          linkedAccountId = existingAccount.id;
+          if (categoryHasLevelRestrictions(selectedCategory)) {
+            const eligibilityError = getCategoryEligibilityError(selectedCategory, {
+              name: existingAccount.name || formData.name.trim(),
+              player_category: existingAccount.player_category,
+              level: existingAccount.level == null ? null : Number(existingAccount.level),
+            });
+            if (eligibilityError) {
+              setError(eligibilityError);
+              setLoading(false);
+              return;
+            }
+          }
+        }
+      }
+
+      if (categoryHasLevelRestrictions(selectedCategory) && !linkedAccountId) {
+        setError(
+          'Categorias com restrição de nível exigem conta Padel1 existente com nível/categoria definidos.',
+        );
+        setLoading(false);
+        return;
       }
 
       const registrationConflict = await getRegistrationConflict({
@@ -394,6 +459,7 @@ export default function AddIndividualPlayerModal({
         name: formData.name.trim(),
         seed: seed === '' ? null : seed,
         user_id: null,
+        player_account_id: linkedAccountId,
         wants_dinner: wantsDinner,
       };
 

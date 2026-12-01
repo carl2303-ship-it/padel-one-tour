@@ -1,6 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.57.4";
 import { normalizePhone as normalizePhoneDigits } from "../_shared/phoneUtils.ts";
+import { isPlayerEligibleForCategory } from "../_shared/categoryEligibility.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -28,12 +29,48 @@ async function buildTournamentPlayerRow(
   if (normalized) {
     const { data: acc } = await supabase
       .from("player_accounts")
-      .select("id, user_id")
+      .select("id, name, user_id, player_category, level")
       .eq("phone_number", normalized)
       .maybeSingle();
     if (acc) {
       player_account_id = acc.id;
       user_id = acc.user_id ?? null;
+
+      if (categoryId) {
+        const { data: category } = await supabase
+          .from("tournament_categories")
+          .select("name, accepted_levels, min_level, max_level")
+          .eq("id", categoryId)
+          .maybeSingle();
+        if (category && !isPlayerEligibleForCategory({
+          name: category.name,
+          accepted_levels: category.accepted_levels ?? null,
+          min_level: category.min_level != null ? Number(category.min_level) : null,
+          max_level: category.max_level != null ? Number(category.max_level) : null,
+        }, {
+          player_category: acc.player_category,
+          level: acc.level != null ? Number(acc.level) : null,
+        })) {
+          throw new Error(
+            `${acc.name || name} não é elegível para a categoria ${category.name}`,
+          );
+        }
+      }
+    } else if (categoryId) {
+      const { data: category } = await supabase
+        .from("tournament_categories")
+        .select("name, accepted_levels, min_level, max_level")
+        .eq("id", categoryId)
+        .maybeSingle();
+      const hasRestriction =
+        (Array.isArray(category?.accepted_levels) && category!.accepted_levels!.length > 0) ||
+        category?.min_level != null ||
+        category?.max_level != null;
+      if (hasRestriction) {
+        throw new Error(
+          `${name} tem de ter conta Padel1 com nível/categoria para a categoria ${category?.name || ""}`.trim(),
+        );
+      }
     }
   }
   return {
