@@ -6,10 +6,6 @@ import { createClient } from '@supabase/supabase-js';
 import { formatPlayerPickerLabel, isSameOrganizerPlayer } from '../lib/organizerPlayerSearch';
 import { normalizePhone } from '../lib/phoneUtils';
 import { recalculateSeedsByLevel } from '../lib/levelSeeding';
-import {
-  categoryHasLevelRestrictions,
-  getCategoryEligibilityError,
-} from '../lib/categoryEligibility';
 
 const sendWelcomeEmail = async (
   playerEmail: string,
@@ -319,26 +315,7 @@ export default function AddIndividualPlayerModal({
         return;
       }
 
-      const selectedCategory = categories.find((c) => c.id === selectedCategoryId);
-      if (categoryHasLevelRestrictions(selectedCategory)) {
-        const eligibilityError = getCategoryEligibilityError(selectedCategory, {
-          name: selectedPlayer.name,
-          player_category: selectedPlayer.player_category,
-          level: selectedPlayer.level,
-        });
-        if (eligibilityError) {
-          setError(eligibilityError);
-          setLoading(false);
-          return;
-        }
-        if (!selectedPlayer.player_account_id) {
-          setError(
-            `${selectedPlayer.name}: categorias com restrição de nível exigem conta Padel1 com nível/categoria definidos.`,
-          );
-          setLoading(false);
-          return;
-        }
-      }
+      // Organizer manual add: category eligibility intentionally bypassed (DB trigger overrides for tournament owner).
 
       const normalizedPhone = normalizePhone(selectedPlayer.phone_number) || null;
       const registrationConflict = await getRegistrationConflict({
@@ -401,7 +378,6 @@ export default function AddIndividualPlayerModal({
       }
 
       const normalizedPhone = normalizePhone(formData.phone) || null;
-      const selectedCategory = categories.find((c) => c.id === selectedCategoryId);
       let linkedAccountId: string | null = null;
 
       if (formData.phone.trim()) {
@@ -419,28 +395,10 @@ export default function AddIndividualPlayerModal({
 
         if (existingAccount) {
           linkedAccountId = existingAccount.id;
-          if (categoryHasLevelRestrictions(selectedCategory)) {
-            const eligibilityError = getCategoryEligibilityError(selectedCategory, {
-              name: existingAccount.name || formData.name.trim(),
-              player_category: existingAccount.player_category,
-              level: existingAccount.level == null ? null : Number(existingAccount.level),
-            });
-            if (eligibilityError) {
-              setError(eligibilityError);
-              setLoading(false);
-              return;
-            }
-          }
         }
       }
 
-      if (categoryHasLevelRestrictions(selectedCategory) && !linkedAccountId) {
-        setError(
-          'Categorias com restrição de nível exigem conta Padel1 existente com nível/categoria definidos.',
-        );
-        setLoading(false);
-        return;
-      }
+      // Organizer manual add: category eligibility intentionally bypassed (DB trigger overrides for tournament owner).
 
       const registrationConflict = await getRegistrationConflict({
         name: formData.name.trim(),
