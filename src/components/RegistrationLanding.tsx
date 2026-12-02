@@ -90,6 +90,7 @@ type RegistrationLandingProps = {
 type RegistrationStep = 'check_account' | 'login' | 'register' | 'no_account';
 
 interface PlayerAccount {
+  id?: string;
   phone_number: string;
   name: string;
   email: string | null;
@@ -961,6 +962,24 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
       const selectedCategory = categories.find(c => c.id === formData.categoryId);
 
       if (isIndividual) {
+        const indPhone = normalizePhone(formData.player1Phone) || formData.player1Phone;
+        let indUserId =
+          (player1Result.account as PlayerAccount | null)?.user_id ?? null;
+        let indPaId = (player1Result.account as PlayerAccount | null)?.id ?? null;
+        if (indUserId == null || indPaId == null) {
+          const acc = await findPlayerAccountByPhone(indPhone);
+          if (indUserId == null) indUserId = acc?.user_id ?? null;
+          if (indPaId == null) indPaId = acc?.id ?? null;
+        }
+
+        if (restrictedCategory && !indPaId) {
+          setError(
+            'Precisas de uma conta de jogador com nível e categoria definidos para te inscreveres nesta categoria.',
+          );
+          setLoading(false);
+          return;
+        }
+
         const { error: playerError } = await supabase
           .from('players')
           .insert([
@@ -969,8 +988,9 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
               category_id: formData.categoryId || null,
               name: formData.player1Name,
               email: formData.player1Email,
-              phone_number: normalizePhone(formData.player1Phone) || formData.player1Phone,
-              user_id: null,
+              phone_number: indPhone,
+              user_id: indUserId,
+              player_account_id: indPaId,
               wants_dinner: formData.player1WantsDinner,
             },
           ]);
