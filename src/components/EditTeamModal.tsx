@@ -11,7 +11,7 @@ import { normalizePhone } from '../lib/phoneUtils';
 import { X, Trash2, Search } from 'lucide-react';
 import { useI18n } from '../lib/i18nContext';
 import { recalculateSeedsByLevel } from '../lib/levelSeeding';
-import { deleteTeamAndPlayers } from '../lib/deleteTeamRegistration';
+import { deleteTeamAndPlayers, removeReplacedTeamPlayers } from '../lib/deleteTeamRegistration';
 
 type Player = {
   id: string;
@@ -284,6 +284,13 @@ export default function EditTeamModal({ team, tournamentId, onClose, onSuccess }
         setError(updateError.message);
         setLoading(false);
       } else {
+        // HUB-126: ao trocar parceiro, remover o `players` antigo se ficou órfão
+        // (senão continua em «Jogadores Inscritos» / Bar da Manager).
+        await removeReplacedTeamPlayers({
+          tournamentId,
+          replacedPlayerIds: [oldPlayer1Id, oldPlayer2Id],
+          keptPlayerIds: [finalPlayer1Id, finalPlayer2Id],
+        });
 
         await recalculateSeedsByLevel(tournamentId);
         await fetchPlayers();
