@@ -4,8 +4,10 @@ import {
   fetchAllOrganizerPlayers,
   formatPlayerPickerLabel,
   getOrganizerTournamentIds,
+  isRosterPlayerId,
   isSameOrganizerPlayer,
   searchOrganizerPlayers,
+  type OrganizerPickerPlayer,
 } from '../lib/organizerPlayerSearch';
 import { normalizePhone } from '../lib/phoneUtils';
 import { X, Plus, Search } from 'lucide-react';
@@ -97,11 +99,7 @@ export default function AddTeamModal({ tournamentId, onClose, onSuccess, lockedC
     try {
       const ids = await getOrganizerTournamentIds(user.id);
       setTournamentIds(ids);
-      if (!ids.length) {
-        setPlayers([]);
-        return;
-      }
-      const all = await fetchAllOrganizerPlayers(ids, tournamentId);
+      const all = await fetchAllOrganizerPlayers(ids, tournamentId, user.id);
       setPlayers(all as Player[]);
     } catch (err) {
       console.error('[AddTeam] fetch players:', err);
@@ -118,10 +116,19 @@ export default function AddTeamModal({ tournamentId, onClose, onSuccess, lockedC
     }
 
     const timer = setTimeout(async () => {
-      if (!tournamentIds.length) return;
       setSearching(true);
       try {
-        const results = await searchOrganizerPlayers(tournamentIds, term, tournamentId);
+        const { data: { user } } = await supabase.auth.getUser();
+        if (!user) {
+          setSearchResults([]);
+          return;
+        }
+        const results = await searchOrganizerPlayers(
+          tournamentIds,
+          term,
+          tournamentId,
+          user.id,
+        );
         setSearchResults(results as Player[]);
       } catch (err) {
         console.error('[AddTeam] search players:', err);
@@ -132,7 +139,7 @@ export default function AddTeamModal({ tournamentId, onClose, onSuccess, lockedC
     }, 300);
 
     return () => clearTimeout(timer);
-  }, [searchTerm, tournamentIds]);
+  }, [searchTerm, tournamentIds, tournamentId]);
 
   const fetchCategories = async () => {
     const { data } = await supabase
@@ -242,21 +249,56 @@ export default function AddTeamModal({ tournamentId, onClose, onSuccess, lockedC
     return data.id;
   };
 
+  const resolvePickerContact = (playerId: string): OrganizerPickerPlayer | null => {
+    return (
+      players.find((player) => player.id === playerId) ||
+      searchResults?.find((player) => player.id === playerId) ||
+      null
+    ) as OrganizerPickerPlayer | null;
+  };
+
   // Garantir que o jogador existe no torneio atual (copiar se necessário)
   const ensurePlayerInTournament = async (playerId: string, wantsDinner = false): Promise<string> => {
-    const { data: existingPlayer } = await supabase
-      .from('players')
-      .select('*')
-      .eq('id', playerId)
-      .single();
+    const targetCategoryId = lockedCategoryId || categoryId || null;
+    const pickerContact = resolvePickerContact(playerId);
+
+    let existingPlayer: {
+      name: string;
+      email: string | null;
+      phone_number: string | null;
+      user_id?: string | null;
+      player_account_id?: string | null;
+      tournament_id?: string | null;
+      category_id?: string | null;
+      wants_dinner?: boolean | null;
+    } | null = null;
+
+    if (!isRosterPlayerId(playerId)) {
+      const { data } = await supabase
+        .from('players')
+        .select('*')
+        .eq('id', playerId)
+        .maybeSingle();
+      existingPlayer = data;
+    }
+
+    if (!existingPlayer && pickerContact) {
+      existingPlayer = {
+        name: pickerContact.name,
+        email: pickerContact.email,
+        phone_number: pickerContact.phone_number,
+        user_id: null,
+        player_account_id: pickerContact.player_account_id || null,
+        tournament_id: pickerContact.tournament_id || null,
+      };
+    }
 
     if (!existingPlayer) {
       throw new Error('Jogador não encontrado');
     }
 
-    if (existingPlayer.tournament_id === tournamentId) {
+    if (!isRosterPlayerId(playerId) && existingPlayer.tournament_id === tournamentId) {
       const updates: Record<string, string | boolean | null> = {};
-      const targetCategoryId = lockedCategoryId || categoryId || null;
       if (existingPlayer.category_id !== targetCategoryId) updates.category_id = targetCategoryId;
       if (wantsDinner !== !!existingPlayer.wants_dinner) updates.wants_dinner = wantsDinner;
       const normalizedPhone = normalizePhone(existingPlayer.phone_number);
@@ -270,7 +312,6 @@ export default function AddTeamModal({ tournamentId, onClose, onSuccess, lockedC
       return playerId;
     }
 
-    const targetCategoryId = lockedCategoryId || categoryId || null;
     let matchingPlayersQuery = supabase
       .from('players')
       .select('id, name, email, phone_number, player_account_id')
@@ -291,6 +332,9 @@ export default function AddTeamModal({ tournamentId, onClose, onSuccess, lockedC
       if (!playerInThisTournament.email && existingPlayer.email) updates.email = existingPlayer.email;
       const normalizedPhone = normalizePhone(existingPlayer.phone_number);
       if (normalizedPhone) updates.phone_number = normalizedPhone;
+      if (!playerInThisTournament.player_account_id && existingPlayer.player_account_id) {
+        updates.player_account_id = existingPlayer.player_account_id;
+      }
       const { error } = await supabase
         .from('players')
         .update(updates)
@@ -305,8 +349,8 @@ export default function AddTeamModal({ tournamentId, onClose, onSuccess, lockedC
         name: existingPlayer.name,
         email: existingPlayer.email,
         phone_number: normalizePhone(existingPlayer.phone_number) || null,
-        user_id: existingPlayer.user_id,
-        player_account_id: existingPlayer.player_account_id,
+        user_id: existingPlayer.user_id ?? null,
+        player_account_id: existingPlayer.player_account_id || null,
         tournament_id: tournamentId,
         category_id: targetCategoryId,
         wants_dinner: wantsDinner
@@ -420,7 +464,11 @@ export default function AddTeamModal({ tournamentId, onClose, onSuccess, lockedC
     if (searchResults) {
       return searchResults;
     }
-    return base.filter(p => p.name.toLowerCase().includes(term));
+    return base.filter((p) => {
+      if (p.name.toLowerCase().includes(term)) return true;
+      const levelLabel = formatPlayerPickerLabel(p).toLowerCase();
+      return levelLabel.includes(term);
+    });
   }, [players, searchResults, searchTerm]);
 
   return (

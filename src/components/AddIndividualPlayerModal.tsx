@@ -3,7 +3,13 @@ import { supabase, TournamentCategory } from '../lib/supabase';
 import { useAuth } from '../lib/authContext';
 import { Search, X } from 'lucide-react';
 import { createClient } from '@supabase/supabase-js';
-import { formatPlayerPickerLabel, isSameOrganizerPlayer } from '../lib/organizerPlayerSearch';
+import {
+  fetchAllOrganizerPlayers,
+  formatPlayerLevel,
+  formatPlayerPickerLabel,
+  getOrganizerTournamentIds,
+  isSameOrganizerPlayer,
+} from '../lib/organizerPlayerSearch';
 import { normalizePhone } from '../lib/phoneUtils';
 import { recalculateSeedsByLevel } from '../lib/levelSeeding';
 import { ensureOrganizerPlayerAccount, parseLevelInput } from '../lib/organizerPlayerAccount';
@@ -71,10 +77,6 @@ type PlayerInsert = {
   wants_dinner: boolean;
 };
 
-function normalizePlayerName(name: string): string {
-  return name.toLowerCase().trim().replace(/\s+/g, ' ');
-}
-
 type Tournament = {
   id: string;
   name: string;
@@ -121,9 +123,17 @@ export default function AddIndividualPlayerModal({
     const term = searchTerm.trim().toLocaleLowerCase('pt');
     const matches = !term
       ? existingPlayers
-      : existingPlayers.filter((player) =>
-          player.name.toLocaleLowerCase('pt').includes(term)
-        );
+      : existingPlayers.filter((player) => {
+          if (player.name.toLocaleLowerCase('pt').includes(term)) return true;
+          const levelLabel = formatPlayerLevel(player.level)?.toLocaleLowerCase('pt');
+          if (levelLabel && levelLabel.includes(term)) return true;
+          const bareLevel = term.replace(/^nv\s*/i, '').trim();
+          if (bareLevel && player.level != null) {
+            const levelStr = String(player.level);
+            if (levelStr === bareLevel || levelStr.startsWith(bareLevel)) return true;
+          }
+          return false;
+        });
     const selected = existingPlayers.find((player) => player.id === selectedPlayerId);
     if (!selected || matches.some((player) => player.id === selected.id)) {
       return matches;
@@ -165,116 +175,25 @@ export default function AddIndividualPlayerModal({
   const fetchExistingPlayers = async () => {
     if (!user?.id) return;
 
-    const { data: userTournaments } = await supabase
-      .from('tournaments')
-      .select('id')
-      .eq('user_id', user.id);
+    try {
+      const tournamentIds = await getOrganizerTournamentIds(user.id);
+      const all = await fetchAllOrganizerPlayers(tournamentIds, tournamentId, user.id);
+      const uniquePlayers: ExistingPlayer[] = all.map((player) => ({
+        id: player.id,
+        name: player.name,
+        phone_number: player.phone_number,
+        email: player.email,
+        level: player.level ?? null,
+        player_account_id: player.player_account_id ?? null,
+      }));
 
-    const tournamentIds = userTournaments?.map(t => t.id) || [];
-
-    const [playersResult, organizerResult, accountsResult] = await Promise.all([
-      tournamentIds.length > 0
-        ? supabase
-            .from('players')
-            .select('id, name, phone_number, email')
-            .in('tournament_id', tournamentIds)
-        : Promise.resolve({ data: [] as { id: string; name: string; phone_number: string | null; email: string | null }[] }),
-      supabase
-        .from('organizer_players')
-        .select('name, email, phone_number')
-        .eq('organizer_id', user.id),
-      supabase
-        .from('player_accounts')
-        .select('id, name, email, phone_number, level, player_category'),
-    ]);
-
-    const accountsByPhone = new Map<string, {
-      id: string;
-      name: string;
-      email: string | null;
-      phone_number: string;
-      level: number | null;
-      player_category: string | null;
-    }>();
-    for (const acc of accountsResult.data || []) {
-      const key = normalizePhone(acc.phone_number);
-      if (key) {
-        accountsByPhone.set(key, {
-          ...acc,
-          level: acc.level == null ? null : Number(acc.level),
-          player_category: acc.player_category ?? null,
-        });
+      setExistingPlayers(uniquePlayers);
+      if (uniquePlayers.length === 0) {
+        setMode('new');
       }
-    }
-
-    const playerMap = new Map<string, ExistingPlayer>();
-
-    const addPlayer = (name: string, phone: string | null | undefined, email: string | null | undefined) => {
-      if (!name?.trim()) return;
-
-      const phoneKey = normalizePhone(phone);
-      const normalizedName = normalizePlayerName(name);
-      const account = phoneKey ? accountsByPhone.get(phoneKey) : undefined;
-      const displayName = (account?.name || name).trim();
-      const displayPhone = phoneKey || phone || null;
-      const displayEmail = email || account?.email || null;
-      const displayLevel = account?.level ?? null;
-
-      if (!phoneKey) {
-        const duplicateWithPhone = Array.from(playerMap.values()).find(
-          (p) => p.phone_number && normalizePlayerName(p.name) === normalizedName
-        );
-        if (duplicateWithPhone) {
-          if (account?.name) duplicateWithPhone.name = account.name;
-          if (!duplicateWithPhone.email && displayEmail) duplicateWithPhone.email = displayEmail;
-          if (duplicateWithPhone.level == null && displayLevel != null) duplicateWithPhone.level = displayLevel;
-          return;
-        }
-      }
-
-      const dedupeKey = phoneKey || `name:${normalizedName}`;
-
-      const existing = playerMap.get(dedupeKey);
-      if (existing) {
-        if (account?.name) existing.name = account.name;
-        if (!existing.email && displayEmail) existing.email = displayEmail;
-        if (!existing.phone_number && displayPhone) existing.phone_number = displayPhone;
-        if (existing.level == null && displayLevel != null) existing.level = displayLevel;
-        return;
-      }
-
-      if (phoneKey) {
-        const nameOnlyKey = `name:${normalizePlayerName(displayName)}`;
-        if (playerMap.has(nameOnlyKey)) {
-          playerMap.delete(nameOnlyKey);
-        }
-      }
-
-      playerMap.set(dedupeKey, {
-        id: dedupeKey,
-        name: displayName,
-        phone_number: displayPhone,
-        email: displayEmail,
-        level: displayLevel,
-        player_account_id: account?.id ?? null,
-        player_category: account?.player_category ?? null,
-      });
-    };
-
-    for (const p of playersResult.data || []) {
-      addPlayer(p.name, p.phone_number, p.email);
-    }
-
-    for (const op of organizerResult.data || []) {
-      addPlayer(op.name, op.phone_number, op.email);
-    }
-
-    const uniquePlayers = Array.from(playerMap.values()).sort((a, b) =>
-      a.name.localeCompare(b.name, 'pt')
-    );
-
-    setExistingPlayers(uniquePlayers);
-    if (uniquePlayers.length === 0) {
+    } catch (err) {
+      console.error('[AddIndividualPlayer] fetch players:', err);
+      setExistingPlayers([]);
       setMode('new');
     }
   };
