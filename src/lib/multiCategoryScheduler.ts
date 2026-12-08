@@ -1627,7 +1627,8 @@ function generateSingleEliminationMatchesWithOptions(
       }
     }
 
-    // 3rd/4th place match
+    // Classificação (pequena final + 5º/7º): só quando hasThirdPlace
+    // Sem flag → apenas quadro principal (oitavos/quartos/meias/final)
     if (hasThirdPlace && rounds >= 2) {
       matches.push({
         round: '3rd_place',
@@ -1639,8 +1640,7 @@ function generateSingleEliminationMatchesWithOptions(
       });
     }
 
-    // Classification matches for 5th-8th when there are quarterfinals (4+ QF matches = 8+ teams)
-    if (rounds >= 3) {
+    if (hasThirdPlace && rounds >= 3) {
       // 2 x 5th_semi: QF losers play each other
       matches.push({
         round: '5th_semi',

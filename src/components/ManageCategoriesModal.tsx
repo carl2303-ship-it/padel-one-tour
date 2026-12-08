@@ -231,13 +231,22 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
 
       const wantsThirdPlace = (editingCategory as any).has_third_place_match ?? true;
       if (!wantsThirdPlace) {
-        // Remover residual da pequena final (mesmo scheduled/completed) quando a config a desactiva
+        // Remover residual de classificação / pequena final quando a config a desactiva
         await supabase
           .from('matches')
           .delete()
           .eq('tournament_id', tournamentId)
           .eq('category_id', editingCategory.id)
-          .in('round', ['3rd_place', 'mixed_3rd_place', 'third_place', 'crossed_r3_3rd_place']);
+          .in('round', [
+            '3rd_place',
+            'mixed_3rd_place',
+            'third_place',
+            'crossed_r3_3rd_place',
+            '5th_semi',
+            '5th_place',
+            '7th_place',
+            'consolation',
+          ]);
       }
 
       setEditingCategory(null);
