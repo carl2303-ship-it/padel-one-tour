@@ -1,6 +1,7 @@
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { normalizePhone } from '../_shared/phoneUtils.ts';
+import { defaultPlayerPassword } from '../_shared/playerPassword.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -15,6 +16,8 @@ interface WelcomeEmailRequest {
   // Dados opcionais para envio direto sem precisar de player_account
   playerName?: string;
   phoneNumber?: string;
+  // false when the player already had a login: the default password may not apply
+  showCredentials?: boolean;
 }
 
 Deno.serve(async (req: Request) => {
@@ -35,6 +38,7 @@ Deno.serve(async (req: Request) => {
 
     const body: WelcomeEmailRequest = await req.json();
     const { email, tournamentName, categoryName, playerName, phoneNumber } = body;
+    const showCredentials = body.showCredentials !== false;
 
     if (!email || !tournamentName) {
       return new Response(
@@ -66,7 +70,9 @@ Deno.serve(async (req: Request) => {
     // Usar dados do player_account ou os dados fornecidos diretamente
     const finalName = finalAccount?.name || playerName || 'Jogador';
     const finalPhone = finalAccount?.phone_number || phoneNumber;
-    const finalEmail = finalAccount?.email || normalizedEmail;
+    const accountEmail = finalAccount?.email || '';
+    const isPlaceholderEmail = /@(boostpadel\.app|temp\.player\.com)$/i.test(accountEmail);
+    const finalEmail = accountEmail && !isPlaceholderEmail ? accountEmail : normalizedEmail;
 
     if (!finalPhone) {
       return new Response(
@@ -76,7 +82,7 @@ Deno.serve(async (req: Request) => {
     }
 
     const normalizedPhone = normalizePhone(finalPhone);
-    const standardPassword = `Player${normalizedPhone.slice(-4)}!`;
+    const standardPassword = defaultPlayerPassword(normalizedPhone);
 
     const appUrl = Deno.env.get('PLAYER_APP_URL') || 'https://padel1.app';
 
@@ -119,7 +125,9 @@ Deno.serve(async (req: Request) => {
                 </div>
                 <div>
                   <p style="margin: 0 0 6px; color: #6b7280; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;">Password</p>
-                  <p style="margin: 0; color: #1f2937; font-size: 18px; font-weight: 600; font-family: 'Courier New', monospace;">${standardPassword}</p>
+                  ${showCredentials
+                    ? `<p style="margin: 0; color: #1f2937; font-size: 18px; font-weight: 600; font-family: 'Courier New', monospace;">${standardPassword}</p>`
+                    : `<p style="margin: 0; color: #1f2937; font-size: 15px;">A password da tua conta Padel One (se não te lembras, usa «Esqueci-me da password» em ${appUrl}).</p>`}
                 </div>
               </div>
               

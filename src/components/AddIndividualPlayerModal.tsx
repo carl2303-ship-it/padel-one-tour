@@ -6,11 +6,14 @@ import { createClient } from '@supabase/supabase-js';
 import { formatPlayerPickerLabel, isSameOrganizerPlayer } from '../lib/organizerPlayerSearch';
 import { normalizePhone } from '../lib/phoneUtils';
 import { recalculateSeedsByLevel } from '../lib/levelSeeding';
+import { ensureOrganizerPlayerAccount, parseLevelInput } from '../lib/organizerPlayerAccount';
+import PlayerLevelCategoryFields from './PlayerLevelCategoryFields';
 
 const sendWelcomeEmail = async (
   playerEmail: string,
   tournamentName: string,
-  categoryName?: string
+  categoryName?: string,
+  extra?: { playerName?: string; phoneNumber?: string; showCredentials?: boolean }
 ) => {
   try {
     const response = await fetch(
@@ -25,6 +28,7 @@ const sendWelcomeEmail = async (
           email: playerEmail,
           tournamentName,
           categoryName,
+          ...extra,
         }),
       }
     );
@@ -96,6 +100,8 @@ export default function AddIndividualPlayerModal({
     name: '',
     email: '',
     phone: '',
+    level: '',
+    category: '',
   });
   const [seed, setSeed] = useState<number | ''>('');
   const [wantsDinner, setWantsDinner] = useState(false);
@@ -377,6 +383,13 @@ export default function AddIndividualPlayerModal({
         return;
       }
 
+      const newPlayerLevel = parseLevelInput(formData.level);
+      if (!formData.category || newPlayerLevel == null) {
+        setError('Indique a categoria (M1–M6 / F1–F6) e o nível (0.5–7.0) do jogador');
+        setLoading(false);
+        return;
+      }
+
       const normalizedPhone = normalizePhone(formData.phone) || null;
       let linkedAccountId: string | null = null;
 
@@ -407,6 +420,24 @@ export default function AddIndividualPlayerModal({
       });
       if (registrationConflict) {
         setError(registrationConflict);
+        setLoading(false);
+        return;
+      }
+
+      let showCredentials = true;
+      try {
+        const account = await ensureOrganizerPlayerAccount({
+          tournamentId,
+          name: formData.name,
+          email: formData.email,
+          phone: normalizedPhone || formData.phone,
+          level: newPlayerLevel,
+          playerCategory: formData.category,
+        });
+        linkedAccountId = account.accountId;
+        showCredentials = account.showCredentials;
+      } catch (accountError) {
+        setError(accountError instanceof Error ? accountError.message : String(accountError));
         setLoading(false);
         return;
       }
@@ -450,7 +481,12 @@ export default function AddIndividualPlayerModal({
           await sendWelcomeEmail(
             formData.email.trim(),
             tournament.name,
-            selectedCategory?.name
+            selectedCategory?.name,
+            {
+              playerName: formData.name.trim(),
+              phoneNumber: normalizedPhone || undefined,
+              showCredentials,
+            }
           );
         }
 
@@ -615,6 +651,15 @@ export default function AddIndividualPlayerModal({
                   placeholder="+351 912 345 678"
                 />
               </div>
+
+              <PlayerLevelCategoryFields
+                level={formData.level}
+                category={formData.category}
+                onChange={(next) => setFormData({ ...formData, ...next })}
+              />
+              <p className="text-xs text-gray-500">
+                É criada a conta Padel1 Player (password Player + 4 últimos dígitos do telemóvel + !) e enviado o email de acesso. Se já existir conta, é usada a existente.
+              </p>
             </>
           )}
 

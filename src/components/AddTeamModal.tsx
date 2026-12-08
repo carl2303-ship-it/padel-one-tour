@@ -11,11 +11,14 @@ import { normalizePhone } from '../lib/phoneUtils';
 import { X, Plus, Search } from 'lucide-react';
 import { useI18n } from '../lib/i18nContext';
 import { recalculateSeedsByLevel } from '../lib/levelSeeding';
+import { ensureOrganizerPlayerAccount, parseLevelInput } from '../lib/organizerPlayerAccount';
+import PlayerLevelCategoryFields from './PlayerLevelCategoryFields';
 
 const sendWelcomeEmail = async (
   playerEmail: string,
   tournamentName: string,
-  categoryName?: string
+  categoryName?: string,
+  extra?: { playerName?: string; phoneNumber?: string; showCredentials?: boolean }
 ) => {
   try {
     const response = await fetch(
@@ -30,6 +33,7 @@ const sendWelcomeEmail = async (
           email: playerEmail,
           tournamentName,
           categoryName,
+          ...extra,
         }),
       }
     );
@@ -65,8 +69,8 @@ export default function AddTeamModal({ tournamentId, onClose, onSuccess, lockedC
   const [seed, setSeed] = useState<number | ''>('');
   const [showNewPlayer1, setShowNewPlayer1] = useState(false);
   const [showNewPlayer2, setShowNewPlayer2] = useState(false);
-  const [newPlayer1, setNewPlayer1] = useState({ name: '', email: '', phone_number: '' });
-  const [newPlayer2, setNewPlayer2] = useState({ name: '', email: '', phone_number: '' });
+  const [newPlayer1, setNewPlayer1] = useState({ name: '', email: '', phone_number: '', level: '', category: '' });
+  const [newPlayer2, setNewPlayer2] = useState({ name: '', email: '', phone_number: '', level: '', category: '' });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
@@ -191,10 +195,24 @@ export default function AddTeamModal({ tournamentId, onClose, onSuccess, lockedC
       return existingPlayer.id;
     }
 
+    const level = parseLevelInput(playerData.level);
+    if (!playerData.category || level == null || !candidate.phone_number) {
+      throw new Error(`${candidate.name}: indique telemóvel, categoria (M1–M6 / F1–F6) e nível (0.5–7.0)`);
+    }
+    const account = await ensureOrganizerPlayerAccount({
+      tournamentId,
+      name: candidate.name,
+      email: candidate.email || '',
+      phone: candidate.phone_number,
+      level,
+      playerCategory: playerData.category,
+    });
+
     const { data, error } = await supabase
       .from('players')
       .insert([{
         ...candidate,
+        player_account_id: account.accountId,
         user_id: null,
         tournament_id: tournamentId,
         category_id: targetCategoryId,
@@ -210,7 +228,12 @@ export default function AddTeamModal({ tournamentId, onClose, onSuccess, lockedC
       await sendWelcomeEmail(
         playerData.email,
         tournament.name,
-        selectedCategory?.name
+        selectedCategory?.name,
+        {
+          playerName: candidate.name,
+          phoneNumber: candidate.phone_number,
+          showCredentials: account.showCredentials,
+        }
       );
     }
 
@@ -483,6 +506,11 @@ export default function AddTeamModal({ tournamentId, onClose, onSuccess, lockedC
                   className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                   placeholder="Phone number *"
                 />
+                <PlayerLevelCategoryFields
+                  level={newPlayer1.level}
+                  category={newPlayer1.category}
+                  onChange={(next) => setNewPlayer1({ ...newPlayer1, ...next })}
+                />
                 <button
                   type="button"
                   onClick={() => setShowNewPlayer1(false)}
@@ -564,6 +592,11 @@ export default function AddTeamModal({ tournamentId, onClose, onSuccess, lockedC
                   onChange={(e) => setNewPlayer2({ ...newPlayer2, phone_number: e.target.value })}
                   className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                   placeholder="Phone number *"
+                />
+                <PlayerLevelCategoryFields
+                  level={newPlayer2.level}
+                  category={newPlayer2.category}
+                  onChange={(next) => setNewPlayer2({ ...newPlayer2, ...next })}
                 />
                 <button
                   type="button"
