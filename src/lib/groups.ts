@@ -2212,12 +2212,18 @@ export function calculateTeamQualificationConfig(
 
   const safeGroups = Math.max(1, numberOfGroups);
   const stageQualified = teamKnockoutSizes[knockoutStage] ?? 4;
+  // The bracket is generated from knockout_stage, so an override that would
+  // qualify more teams than it holds (e.g. 3 groups × 2 for semifinals) is
+  // capped: fewer direct places per group + best-placed extras.
+  const hasOverride = qualifiedPerGroupOverride != null && qualifiedPerGroupOverride > 0;
+  const overrideExceedsStage =
+    hasOverride && stageQualified > 0 && safeGroups * qualifiedPerGroupOverride! > stageQualified;
   const qualifiedPerGroup =
-    qualifiedPerGroupOverride != null && qualifiedPerGroupOverride > 0
-      ? qualifiedPerGroupOverride
+    hasOverride && !overrideExceedsStage
+      ? qualifiedPerGroupOverride!
       : Math.max(1, Math.floor(stageQualified / safeGroups));
   const totalQualified =
-    qualifiedPerGroupOverride != null && qualifiedPerGroupOverride > 0
+    hasOverride && !overrideExceedsStage
       ? safeGroups * qualifiedPerGroup
       : stageQualified;
   const extraBestNeeded = Math.max(0, totalQualified - qualifiedPerGroup * safeGroups);
@@ -2387,11 +2393,11 @@ async function populateTeamPlacementForCategory(
     return;
   }
 
-  type Stats = { id: string; name: string; group: string; wins: number; gd: number; gf: number };
+  type Stats = { id: string; name: string; group: string; wins: number; draws: number; gd: number; gf: number };
   const stats = new Map<string, Stats>();
   const teamGroupMap = new Map<string, string>();
   catTeams.forEach(t => {
-    stats.set(t.id, { id: t.id, name: t.name, group: '', wins: 0, gd: 0, gf: 0 });
+    stats.set(t.id, { id: t.id, name: t.name, group: '', wins: 0, draws: 0, gd: 0, gf: 0 });
     if ((t as any).group_name) teamGroupMap.set(t.id, (t as any).group_name);
   });
 
@@ -2417,6 +2423,7 @@ async function populateTeamPlacementForCategory(
       s1.gf += t1g;
       s1.gd += t1g - t2g;
       if (t1Won) s1.wins++;
+      if (!t1Won && !t2Won && hasResult(m)) s1.draws++;
     }
     if (s2) {
       if (!s2.group) s2.group = groupName;
@@ -2424,6 +2431,7 @@ async function populateTeamPlacementForCategory(
       s2.gd += t2g - t1g;
       // Empate (t1g === t2g): nenhuma equipa recebe vitória.
       if (t2Won) s2.wins++;
+      if (!t1Won && !t2Won && hasResult(m)) s2.draws++;
     }
   });
 
@@ -2436,13 +2444,39 @@ async function populateTeamPlacementForCategory(
 
   const sortedGroupNames = Array.from(teamsByGroup.keys()).sort();
   const rankedByGroup = new Map<string, Stats[]>();
+  const compareAcrossGroups = (a: Stats, b: Stats) => {
+    if (a.wins !== b.wins) return b.wins - a.wins;
+    const pa = a.wins * 2 + a.draws;
+    const pb = b.wins * 2 + b.draws;
+    if (pa !== pb) return pb - pa;
+    if (a.gd !== b.gd) return b.gd - a.gd;
+    return b.gf - a.gf;
+  };
+  // Same ordering as the Standings table (points, head-to-head for 2-way ties),
+  // so the bracket seeds match what the organizer sees.
   sortedGroupNames.forEach(g => {
-    const arr = (teamsByGroup.get(g) || []).slice().sort((a, b) => {
-      if (a.wins !== b.wins) return b.wins - a.wins;
-      if (a.gd !== b.gd) return b.gd - a.gd;
-      return b.gf - a.gf;
-    });
-    rankedByGroup.set(g, arr);
+    const pre = (teamsByGroup.get(g) || []).slice().sort(compareAcrossGroups);
+    const preIds = new Set(pre.map(s => s.id));
+    const order = new Map(pre.map((s, i) => [s.id, i]));
+    const h2hMatches: MatchData[] = groupMatches
+      .filter(m => preIds.has(m.team1_id) && preIds.has(m.team2_id))
+      .map(m => ({
+        team1_id: m.team1_id,
+        team2_id: m.team2_id,
+        winner_id: m.winner_id,
+        team1_score_set1: m.team1_score_set1,
+        team2_score_set1: m.team2_score_set1,
+        team1_score_set2: m.team1_score_set2,
+        team2_score_set2: m.team2_score_set2,
+        team1_score_set3: m.team1_score_set3,
+        team2_score_set3: m.team2_score_set3,
+      }));
+    const sorted = sortTeamsByTiebreaker(
+      pre.map(s => ({ id: s.id, group_name: g, wins: s.wins, draws: s.draws, gamesWon: s.gf, gamesLost: s.gf - s.gd })),
+      h2hMatches,
+      order
+    );
+    rankedByGroup.set(g, sorted.map(t => stats.get(t.id)!));
   });
 
   const { data: categoryRow } = await supabase
@@ -2477,23 +2511,22 @@ async function populateTeamPlacementForCategory(
         extraCandidates.push(full[qualConfig.qualifiedPerGroup]);
       }
     });
-    extraCandidates.sort((a, b) => {
-      if (a.wins !== b.wins) return b.wins - a.wins;
-      if (a.gd !== b.gd) return b.gd - a.gd;
-      return b.gf - a.gf;
-    });
+    extraCandidates.sort(compareAcrossGroups);
     extraQualified.push(...extraCandidates.slice(0, qualConfig.extraBestNeeded));
-    if (extraQualified.length > 0) {
-    }
   }
 
   const overallQualified: Stats[] = [];
   const maxQualLen = Math.max(...Array.from(qualifiedByGroup.values()).map(a => a.length), 0);
   for (let pos = 0; pos < maxQualLen; pos++) {
+    const tier: Stats[] = [];
     for (const g of sortedGroupNames) {
       const arr = qualifiedByGroup.get(g)!;
-      if (pos < arr.length) overallQualified.push(arr[pos]);
+      if (pos < arr.length) tier.push(arr[pos]);
     }
+    // With best-placed extras (e.g. 3 group winners + best 2nd), seed each
+    // tier by results so the best winner meets the extra qualifier.
+    if (extraQualified.length > 0) tier.sort(compareAcrossGroups);
+    overallQualified.push(...tier);
   }
   overallQualified.push(...extraQualified);
 
@@ -2509,6 +2542,20 @@ async function populateTeamPlacementForCategory(
       const top = pool[i];
       const bot = pool[pool.length - 1 - i];
       if (top && bot && top.id !== bot.id) pairs.push([top, bot]);
+    }
+    // Avoid a same-group rematch in the first knockout round by swapping
+    // bottom seeds with the next pair when that resolves it.
+    for (let i = 0; i < pairs.length; i++) {
+      if (!pairs[i][0].group || pairs[i][0].group !== pairs[i][1].group) continue;
+      for (let j = i + 1; j < pairs.length; j++) {
+        const [ti, bi] = pairs[i];
+        const [tj, bj] = pairs[j];
+        if (ti.group !== bj.group && tj.group !== bi.group) {
+          pairs[i] = [ti, bj];
+          pairs[j] = [tj, bi];
+          break;
+        }
+      }
     }
     return pairs;
   };

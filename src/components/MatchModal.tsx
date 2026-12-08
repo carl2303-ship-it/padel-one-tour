@@ -925,7 +925,8 @@ export default function MatchModal({ tournamentId, tournament, matchId, onClose,
       const isGroupRound = typeof currentMatch?.round === 'string' && currentMatch.round.startsWith('group_');
 
       // Fase de grupos: não eliminar/avançar; só montar o quadro no último jogo.
-      if (winner && resolvedFormat === 'groups_knockout' && isGroupRound && currentMatch) {
+      // Sem `winner`: o último jogo de grupo pode ser um empate.
+      if (resolvedFormat === 'groups_knockout' && isGroupRound && currentMatch) {
         try {
           let groupQuery = supabase
             .from('matches')
