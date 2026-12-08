@@ -4,8 +4,10 @@ import {
   fetchAllOrganizerPlayers,
   formatPlayerPickerLabel,
   getOrganizerTournamentIds,
+  isRosterPlayerId,
   isSameOrganizerPlayer,
   searchOrganizerPlayers,
+  type OrganizerPickerPlayer,
 } from '../lib/organizerPlayerSearch';
 import { normalizePhone } from '../lib/phoneUtils';
 import { X, Trash2, Search } from 'lucide-react';
@@ -13,15 +15,7 @@ import { useI18n } from '../lib/i18nContext';
 import { recalculateSeedsByLevel } from '../lib/levelSeeding';
 import { deleteTeamAndPlayers, removeReplacedTeamPlayers } from '../lib/deleteTeamRegistration';
 
-type Player = {
-  id: string;
-  name: string;
-  email: string | null;
-  phone_number: string | null;
-  tournament_id?: string | null;
-  player_account_id?: string | null;
-  level?: number | null;
-};
+type Player = OrganizerPickerPlayer;
 
 type EditTeamModalProps = {
   team: Team;
@@ -68,13 +62,12 @@ export default function EditTeamModal({ team, tournamentId, onClose, onSuccess }
 
     const ids = await getOrganizerTournamentIds(user.id);
     setTournamentIds(ids);
-    if (!ids.length) return;
 
     const [all, currentPlayersResult] = await Promise.all([
-      fetchAllOrganizerPlayers(ids, tournamentId),
+      fetchAllOrganizerPlayers(ids, tournamentId, user.id),
       supabase
         .from('players')
-        .select('id, name, email, phone_number, tournament_id')
+        .select('id, name, email, phone_number, tournament_id, player_account_id')
         .in('id', [team.player1_id, team.player2_id].filter(Boolean)),
     ]);
     if (currentPlayersResult.error) throw currentPlayersResult.error;
@@ -93,6 +86,7 @@ export default function EditTeamModal({ team, tournamentId, onClose, onSuccess }
           ...player,
           email: player.email || existing.email,
           phone_number: normalizePhone(player.phone_number || existing.phone_number) || null,
+          player_account_id: player.player_account_id || existing.player_account_id,
         };
       }
     }
@@ -113,12 +107,21 @@ export default function EditTeamModal({ team, tournamentId, onClose, onSuccess }
       return;
     }
     const timer = setTimeout(async () => {
-      if (!tournamentIds.length) return;
-      const results = await searchOrganizerPlayers(tournamentIds, term, tournamentId);
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) {
+        setSearchResults([]);
+        return;
+      }
+      const results = await searchOrganizerPlayers(
+        tournamentIds,
+        term,
+        tournamentId,
+        user.id,
+      );
       setSearchResults(results);
     }, 300);
     return () => clearTimeout(timer);
-  }, [searchTerm, tournamentIds]);
+  }, [searchTerm, tournamentIds, tournamentId]);
 
   const displayPlayers = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
@@ -142,22 +145,53 @@ export default function EditTeamModal({ team, tournamentId, onClose, onSuccess }
     });
   };
 
+  const resolvePickerContact = (playerId: string): Player | null => {
+    return (
+      availablePlayers.find((player) => player.id === playerId) ||
+      searchResults?.find((player) => player.id === playerId) ||
+      null
+    );
+  };
+
   // Garantir que o jogador existe no torneio atual (copiar se necessário)
   const ensurePlayerInTournament = async (playerId: string): Promise<string> => {
-    // Verificar se o jogador já está no torneio atual
-    const { data: existingPlayer } = await supabase
-      .from('players')
-      .select('*')
-      .eq('id', playerId)
-      .single();
+    const pickerContact = resolvePickerContact(playerId);
+    let existingPlayer: {
+      name: string;
+      email: string | null;
+      phone_number: string | null;
+      user_id?: string | null;
+      player_account_id?: string | null;
+      tournament_id?: string | null;
+      category_id?: string | null;
+    } | null = null;
+
+    if (!isRosterPlayerId(playerId)) {
+      const { data } = await supabase
+        .from('players')
+        .select('*')
+        .eq('id', playerId)
+        .maybeSingle();
+      existingPlayer = data;
+    }
+
+    if (!existingPlayer && pickerContact) {
+      existingPlayer = {
+        name: pickerContact.name,
+        email: pickerContact.email,
+        phone_number: pickerContact.phone_number,
+        user_id: null,
+        player_account_id: pickerContact.player_account_id || null,
+        tournament_id: pickerContact.tournament_id || null,
+      };
+    }
 
     if (!existingPlayer) {
       throw new Error('Jogador não encontrado');
     }
 
     // Se já está no torneio atual, atualizar categoria se necessário e retornar o mesmo ID
-    if (existingPlayer.tournament_id === tournamentId) {
-      // Atualizar category_id se necessário
+    if (!isRosterPlayerId(playerId) && existingPlayer.tournament_id === tournamentId) {
       if (categoryId && existingPlayer.category_id !== categoryId) {
         const { error } = await supabase
           .from('players')
@@ -168,7 +202,7 @@ export default function EditTeamModal({ team, tournamentId, onClose, onSuccess }
       return playerId;
     }
 
-    // Jogador está noutro torneio - verificar identidade normalizada na mesma categoria
+    // Verificar identidade normalizada na mesma categoria
     let matchingPlayersQuery = supabase
       .from('players')
       .select('id, name, email, phone_number, player_account_id')
@@ -188,6 +222,9 @@ export default function EditTeamModal({ team, tournamentId, onClose, onSuccess }
       if (!playerInThisTournament.email && existingPlayer.email) updates.email = existingPlayer.email;
       const normalizedPhone = normalizePhone(existingPlayer.phone_number);
       if (normalizedPhone) updates.phone_number = normalizedPhone;
+      if (!playerInThisTournament.player_account_id && existingPlayer.player_account_id) {
+        updates.player_account_id = existingPlayer.player_account_id;
+      }
       if (Object.keys(updates).length) {
         const { error } = await supabase
           .from('players')
@@ -198,15 +235,15 @@ export default function EditTeamModal({ team, tournamentId, onClose, onSuccess }
       return playerInThisTournament.id;
     }
 
-    // Criar cópia do jogador para este torneio
+    // Criar cópia / inscrição a partir do roster CRM ou de outro torneio
     const { data: newPlayer, error } = await supabase
       .from('players')
       .insert([{
         name: existingPlayer.name,
         email: existingPlayer.email,
         phone_number: normalizePhone(existingPlayer.phone_number) || null,
-        user_id: existingPlayer.user_id,
-        player_account_id: existingPlayer.player_account_id,
+        user_id: existingPlayer.user_id ?? null,
+        player_account_id: existingPlayer.player_account_id || null,
         tournament_id: tournamentId,
         category_id: categoryId || null
       }])
@@ -267,7 +304,7 @@ export default function EditTeamModal({ team, tournamentId, onClose, onSuccess }
       }
 
       // Atualizar a equipa
-      const { data, error: updateError } = await supabase
+      const { error: updateError } = await supabase
         .from('teams')
         .update({
           name: teamName,

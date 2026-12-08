@@ -2,8 +2,9 @@ import { supabase, type Player } from './supabase';
 import { normalizePhone, normalizePhoneKey } from './phoneUtils';
 
 const PAGE_SIZE = 1000;
+export const ROSTER_PLAYER_ID_PREFIX = 'roster:';
 
-type PlayerRow = {
+export type OrganizerPickerPlayer = {
   id: Player['id'];
   name: Player['name'];
   email: Player['email'];
@@ -13,6 +14,8 @@ type PlayerRow = {
   /** From player_accounts.level (rating), when resolved. */
   level?: number | null;
 };
+
+type PlayerRow = OrganizerPickerPlayer;
 
 type PlayerIdentity = {
   name: string;
@@ -34,6 +37,10 @@ function phoneIdentityKey(phone: string | null | undefined): string {
   const digits = normalizePhoneKey(phone);
   if (!digits) return '';
   return digits.length >= 9 ? digits.slice(-9) : digits;
+}
+
+export function isRosterPlayerId(id: string | null | undefined): boolean {
+  return !!id && id.startsWith(ROSTER_PLAYER_ID_PREFIX);
 }
 
 export function isSameOrganizerPlayer(
@@ -64,6 +71,7 @@ export function isSameOrganizerPlayer(
 function playerScore(player: PlayerRow, preferredTournamentId?: string): number {
   return (
     (player.tournament_id === preferredTournamentId ? 100 : 0) +
+    (!isRosterPlayerId(player.id) ? 50 : 0) +
     (player.player_account_id ? 10 : 0) +
     (player.email ? 4 : 0) +
     (normalizePhoneKey(player.phone_number) ? 2 : 0)
@@ -86,6 +94,7 @@ function mergePlayerRows<T extends PlayerRow>(
     email: primary.email || fallback.email,
     phone_number: normalizePhone(primary.phone_number || fallback.phone_number) || null,
     player_account_id: primary.player_account_id || fallback.player_account_id,
+    level: primary.level ?? fallback.level ?? null,
   };
 }
 
@@ -140,12 +149,12 @@ export function formatPlayerPickerLabel(
   return parts.join(' · ');
 }
 
-async function loadAccountLevelMaps(): Promise<{
+async function loadAccountMaps(): Promise<{
   byAccountId: Map<string, number>;
-  byPhone: Map<string, number>;
+  byPhone: Map<string, { id: string; level: number | null }>;
 }> {
   const byAccountId = new Map<string, number>();
-  const byPhone = new Map<string, number>();
+  const byPhone = new Map<string, { id: string; level: number | null }>();
   let from = 0;
 
   while (true) {
@@ -158,11 +167,10 @@ async function loadAccountLevelMaps(): Promise<{
     if (!data?.length) break;
 
     for (const row of data) {
-      if (row.level == null) continue;
-      const level = Number(row.level);
-      byAccountId.set(row.id, level);
+      const level = row.level == null ? null : Number(row.level);
+      if (level != null) byAccountId.set(row.id, level);
       const phoneKey = phoneIdentityKey(row.phone_number);
-      if (phoneKey) byPhone.set(phoneKey, level);
+      if (phoneKey) byPhone.set(phoneKey, { id: row.id, level });
     }
 
     if (data.length < PAGE_SIZE) break;
@@ -172,73 +180,210 @@ async function loadAccountLevelMaps(): Promise<{
   return { byAccountId, byPhone };
 }
 
-async function enrichPlayersWithLevel<T extends PlayerRow>(
+async function enrichPlayersWithAccounts<T extends PlayerRow>(
   players: T[],
 ): Promise<(T & { level: number | null })[]> {
   if (!players.length) return [];
 
-  const { byAccountId, byPhone } = await loadAccountLevelMaps();
+  const { byAccountId, byPhone } = await loadAccountMaps();
 
   return players.map((player) => {
+    let playerAccountId = player.player_account_id || null;
     let level: number | null = null;
-    if (player.player_account_id && byAccountId.has(player.player_account_id)) {
-      level = byAccountId.get(player.player_account_id)!;
+
+    if (playerAccountId && byAccountId.has(playerAccountId)) {
+      level = byAccountId.get(playerAccountId)!;
     } else {
       const phoneKey = phoneIdentityKey(player.phone_number);
-      if (phoneKey && byPhone.has(phoneKey)) {
-        level = byPhone.get(phoneKey)!;
+      const account = phoneKey ? byPhone.get(phoneKey) : undefined;
+      if (account) {
+        playerAccountId = playerAccountId || account.id;
+        level = account.level;
       }
     }
-    return { ...player, level };
+
+    return {
+      ...player,
+      player_account_id: playerAccountId,
+      level,
+    };
   });
 }
 
-/** Fetch all players across organizer tournaments (paginated past PostgREST 1000-row default). */
-export async function fetchAllOrganizerPlayers(
-  tournamentIds: string[],
-  preferredTournamentId?: string,
-): Promise<PlayerRow[]> {
+async function fetchTournamentPlayers(tournamentIds: string[]): Promise<PlayerRow[]> {
   if (!tournamentIds.length) return [];
 
+  const all: PlayerRow[] = [];
+  for (let i = 0; i < tournamentIds.length; i += 50) {
+    const batchIds = tournamentIds.slice(i, i + 50);
+    let from = 0;
+    while (true) {
+      const { data, error } = await supabase
+        .from('players')
+        .select('id, name, email, phone_number, tournament_id, player_account_id')
+        .in('tournament_id', batchIds)
+        .order('name', { ascending: true })
+        .range(from, from + PAGE_SIZE - 1);
+
+      if (error) throw error;
+      if (!data?.length) break;
+
+      all.push(...data);
+      if (data.length < PAGE_SIZE) break;
+      from += PAGE_SIZE;
+    }
+  }
+
+  return all;
+}
+
+/** CRM roster (Manager → Jogadores). Source of truth for organizer contacts. */
+async function fetchOrganizerRosterPlayers(organizerId: string): Promise<PlayerRow[]> {
   const all: PlayerRow[] = [];
   let from = 0;
 
   while (true) {
     const { data, error } = await supabase
-      .from('players')
-      .select('id, name, email, phone_number, tournament_id, player_account_id')
-      .in('tournament_id', tournamentIds)
+      .from('organizer_players')
+      .select('id, name, email, phone_number')
+      .eq('organizer_id', organizerId)
       .order('name', { ascending: true })
       .range(from, from + PAGE_SIZE - 1);
 
     if (error) throw error;
     if (!data?.length) break;
 
-    all.push(...data);
+    for (const row of data) {
+      all.push({
+        id: `${ROSTER_PLAYER_ID_PREFIX}${row.id}`,
+        name: row.name,
+        email: row.email,
+        phone_number: row.phone_number,
+        tournament_id: null,
+        player_account_id: null,
+      });
+    }
+
     if (data.length < PAGE_SIZE) break;
     from += PAGE_SIZE;
   }
 
-  return enrichPlayersWithLevel(dedupePlayers(all, preferredTournamentId));
+  return all;
 }
 
-/** Server-side name search (finds players beyond the first 1000 alphabetically). */
+function sortPickerPlayers<T extends PlayerRow>(
+  players: T[],
+  preferredTournamentId?: string,
+): T[] {
+  return [...players].sort((a, b) => {
+    const aPreferred = a.tournament_id === preferredTournamentId ? 0 : 1;
+    const bPreferred = b.tournament_id === preferredTournamentId ? 0 : 1;
+    if (aPreferred !== bPreferred) return aPreferred - bPreferred;
+    return a.name.localeCompare(b.name, 'pt');
+  });
+}
+
+/**
+ * Full organizer picker roster: tournament history players + CRM `organizer_players`.
+ * Paginated past PostgREST 1000-row default. Deduped by phone/email/name/account.
+ */
+export async function fetchAllOrganizerPlayers(
+  tournamentIds: string[],
+  preferredTournamentId?: string,
+  organizerId?: string,
+): Promise<OrganizerPickerPlayer[]> {
+  const [tournamentPlayers, rosterPlayers] = await Promise.all([
+    fetchTournamentPlayers(tournamentIds),
+    organizerId ? fetchOrganizerRosterPlayers(organizerId) : Promise.resolve([] as PlayerRow[]),
+  ]);
+
+  if (!tournamentPlayers.length && !rosterPlayers.length) return [];
+
+  const merged = dedupePlayers(
+    [...tournamentPlayers, ...rosterPlayers],
+    preferredTournamentId,
+  );
+  return sortPickerPlayers(
+    await enrichPlayersWithAccounts(merged),
+    preferredTournamentId,
+  );
+}
+
+function matchesPickerQuery(player: PlayerRow, term: string): boolean {
+  const normalized = term.trim().toLocaleLowerCase('pt');
+  if (!normalized) return true;
+  if (player.name.toLocaleLowerCase('pt').includes(normalized)) return true;
+
+  const levelLabel = formatPlayerLevel(player.level)?.toLocaleLowerCase('pt');
+  if (levelLabel && levelLabel.includes(normalized)) return true;
+
+  const bareLevel = normalized.replace(/^nv\s*/i, '').trim();
+  if (bareLevel && player.level != null) {
+    const levelStr = String(player.level);
+    if (levelStr === bareLevel || levelStr.startsWith(bareLevel)) return true;
+  }
+
+  return false;
+}
+
+/** Server-side name search across tournament players + CRM roster. */
 export async function searchOrganizerPlayers(
   tournamentIds: string[],
   query: string,
   preferredTournamentId?: string,
-): Promise<PlayerRow[]> {
+  organizerId?: string,
+): Promise<OrganizerPickerPlayer[]> {
   const term = query.trim();
-  if (term.length < 2 || !tournamentIds.length) return [];
+  if (term.length < 2) return [];
 
-  const { data, error } = await supabase
-    .from('players')
-    .select('id, name, email, phone_number, tournament_id, player_account_id')
-    .in('tournament_id', tournamentIds)
-    .ilike('name', `%${term}%`)
-    .order('name', { ascending: true })
-    .limit(200);
+  const searches: Promise<PlayerRow[]>[] = [];
 
-  if (error) throw error;
-  return enrichPlayersWithLevel(dedupePlayers(data ?? [], preferredTournamentId));
+  if (tournamentIds.length) {
+    searches.push(
+      (async () => {
+        const { data, error } = await supabase
+          .from('players')
+          .select('id, name, email, phone_number, tournament_id, player_account_id')
+          .in('tournament_id', tournamentIds)
+          .ilike('name', `%${term}%`)
+          .order('name', { ascending: true })
+          .limit(200);
+        if (error) throw error;
+        return data ?? [];
+      })(),
+    );
+  }
+
+  if (organizerId) {
+    searches.push(
+      (async () => {
+        const { data, error } = await supabase
+          .from('organizer_players')
+          .select('id, name, email, phone_number')
+          .eq('organizer_id', organizerId)
+          .ilike('name', `%${term}%`)
+          .order('name', { ascending: true })
+          .limit(200);
+        if (error) throw error;
+        return (data ?? []).map((row) => ({
+          id: `${ROSTER_PLAYER_ID_PREFIX}${row.id}`,
+          name: row.name,
+          email: row.email,
+          phone_number: row.phone_number,
+          tournament_id: null,
+          player_account_id: null,
+        }));
+      })(),
+    );
+  }
+
+  if (!searches.length) return [];
+
+  const chunks = await Promise.all(searches);
+  const merged = dedupePlayers(chunks.flat(), preferredTournamentId);
+  const enriched = await enrichPlayersWithAccounts(merged);
+
+  // Also allow filtering by level label when the term looks like a level ("3.5", "nv 4").
+  const filtered = enriched.filter((player) => matchesPickerQuery(player, term));
+  return sortPickerPlayers(filtered, preferredTournamentId);
 }
