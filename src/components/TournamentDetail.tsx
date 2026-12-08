@@ -32,6 +32,7 @@ import { recalculateSeedsByLevel } from '../lib/levelSeeding';
 import { selectInChunks } from '../lib/selectInChunks';
 import type { TeamStats, MatchData } from '../lib/groups';
 import { scheduleMultipleCategories, validateGeneratedSchedule } from '../lib/multiCategoryScheduler';
+import { scheduleCategoryRoundRobin } from '../lib/categoryRoundRobinScheduler';
 import { updateLeagueStandings, calculateIndividualFinalPositions } from '../lib/leagueStandings';
 import { exportTournamentPDF } from '../lib/pdfExport';
 import { deleteTeamAndPlayers } from '../lib/deleteTeamRegistration';
@@ -5071,6 +5072,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
       const courtName = (idx: number) => courtNames[idx] || (idx + 1).toString();
       
       let matchesToInsert: any[] = [];
+      const scheduleWarnings: string[] = [];
       
       // Helper to convert "TBD" to null for UUID fields
       const toUuidOrNull = (id: string | undefined | null): string | null => {
@@ -5537,7 +5539,52 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
             }
             allCategoryRounds.push(catRounds);
           }
-          
+
+          const scheduledCategories = categories.filter(c => allCategoryRounds.some(cr => cr[0]?.[0]?.category_id === c.id));
+          const useCategoryAware = scheduledCategories.length >= 2 && scheduledCategories.some(c => {
+            const cc = c as any;
+            return (cc.category_schedule && cc.category_schedule.length > 0)
+              || (cc.match_duration_minutes && cc.match_duration_minutes !== matchDuration)
+              || (cc.court_names && cc.court_names.length > 0);
+          });
+
+          if (useCategoryAware) {
+            const result = scheduleCategoryRoundRobin(
+              allCategoryRounds.map(catRounds => {
+                const catId = catRounds.flat()[0]?.category_id;
+                const cat = categories.find(c => c.id === catId) as any;
+                const catCourtNames: string[] = cat?.court_names || [];
+                return {
+                  categoryId: catId,
+                  categoryName: cat?.name || '',
+                  rounds: catRounds,
+                  durationMinutes: cat?.match_duration_minutes || matchDuration,
+                  courtNumbers: catCourtNames.map(n => courtNames.indexOf(n) + 1).filter(n => n > 0),
+                  categorySchedule: cat?.category_schedule || null,
+                };
+              }),
+              courtNames,
+              numberOfCourts,
+              startDate,
+              startTime,
+              endTime,
+              dailySchedules
+            );
+            scheduleWarnings.push(...result.warnings);
+            for (const m of result.matches) {
+              matchesToInsert.push({
+                tournament_id: currentTournament.id,
+                round: 'round_robin',
+                match_number: globalMatchNumber++,
+                team1_id: m.team1_id,
+                team2_id: m.team2_id,
+                category_id: m.category_id,
+                scheduled_time: m.scheduled_time,
+                court: m.court,
+                status: 'scheduled'
+              });
+            }
+          } else {
           // Merge rounds from different categories, then pack into full court slots
           // (avoids 3+1 split when e.g. 8 teams / 3 courts)
           const maxRounds = Math.max(...allCategoryRounds.map(cr => cr.length), 0);
@@ -5645,7 +5692,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
             teamOutdoorCount.forEach((count, teamId) => {
             });
           }
-          
+          }
           
         } else {
           // Sem categorias - round robin normal (todas vs todas)
@@ -6355,6 +6402,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
           })),
           matchDuration
         );
+        validation.warnings.unshift(...scheduleWarnings);
 
         if (validation.errors.length > 0) {
           console.error('[SCHEDULE] Validation FAILED:', validation.errors);
