@@ -230,7 +230,8 @@ export function generateTournamentSchedule(
   skipLaterRounds: any = false,
   dailySchedules: DailySchedule[] = [],
   knockoutStage: string = 'semifinals',
-  outdoorCourtIndices: Set<number> = new Set()
+  outdoorCourtIndices: Set<number> = new Set(),
+  hasThirdPlace: boolean = true
 ): ScheduledMatch[] {
   const sortedTeams = [...teams].sort((a, b) => (a.seed || 0) - (b.seed || 0));
   const matches: ScheduledMatch[] = [];
@@ -240,7 +241,7 @@ export function generateTournamentSchedule(
   } else if (format === 'round_robin') {
     return generateRoundRobinSchedule(sortedTeams, numberOfCourts, startDate, dailyStartTime, dailyEndTime, matchDurationMinutes, dailySchedules, outdoorCourtIndices);
   } else if (format === 'groups_knockout') {
-    return generateGroupStageSchedule(sortedTeams, numberOfCourts, startDate, dailyStartTime, dailyEndTime, matchDurationMinutes, dailySchedules, knockoutStage, outdoorCourtIndices);
+    return generateGroupStageSchedule(sortedTeams, numberOfCourts, startDate, dailyStartTime, dailyEndTime, matchDurationMinutes, dailySchedules, knockoutStage, outdoorCourtIndices, hasThirdPlace);
   }
 
   return matches;
@@ -514,7 +515,8 @@ function generateGroupStageSchedule(
   matchDurationMinutes: number,
   dailySchedules: DailySchedule[] = [],
   knockoutStage: string = 'semifinals',
-  outdoorCourtIndices: Set<number> = new Set()
+  outdoorCourtIndices: Set<number> = new Set(),
+  hasThirdPlace: boolean = true
 ): ScheduledMatch[] {
 
   const teamsByGroup = new Map<string, Team[]>();
@@ -781,8 +783,10 @@ function generateGroupStageSchedule(
   addKnockoutMatch('semifinal', '2');
   advanceTime();
 
-  addKnockoutMatch('3rd_place', '1');
-  addKnockoutMatch('final', '2');
+  if (hasThirdPlace) {
+    addKnockoutMatch('3rd_place', '1');
+  }
+  addKnockoutMatch('final', hasThirdPlace ? '2' : '1');
 
   const knockoutCount = scheduledMatches.length - matchesBefore;
   

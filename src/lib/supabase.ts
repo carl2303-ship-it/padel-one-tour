@@ -106,6 +106,7 @@ export type TournamentCategory = {
   court_names?: string[] | null;
   category_schedule?: CategoryScheduleEntry[] | null; // Schedule per category (day/time)
   match_duration_minutes?: number | null; // Per-category match duration (overrides tournament default)
+  has_third_place_match?: boolean; // false = sem pequena final (3º/4º)
   accepted_levels?: string[] | null;
   min_level?: number | null;
   max_level?: number | null;

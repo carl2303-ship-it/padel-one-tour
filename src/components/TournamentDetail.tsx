@@ -1431,7 +1431,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
       const [categoriesResult, teamsResult, confrontationsResult, standingsResult] = await Promise.all([
         supabase
           .from('tournament_categories')
-          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, accepted_levels, min_level, max_level')
+          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, has_third_place_match, accepted_levels, min_level, max_level')
           .eq('tournament_id', tournament.id)
           .order('name'),
         supabase
@@ -1467,7 +1467,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
           : Promise.resolve({ data: [] as unknown[], error: null }),
         supabase
           .from('tournament_categories')
-          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, registration_fee, member_price, non_member_price, swiss_rounds, accepted_levels, min_level, max_level, game_format')
+          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, registration_fee, member_price, non_member_price, swiss_rounds, has_third_place_match, accepted_levels, min_level, max_level, game_format')
           .eq('tournament_id', tournament.id)
           .order('name'),
       ]);
@@ -1498,7 +1498,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
           .order('match_number', { ascending: true }),
         supabase
           .from('tournament_categories')
-          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, registration_fee, member_price, non_member_price, swiss_rounds, accepted_levels, min_level, max_level')
+          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, registration_fee, member_price, non_member_price, swiss_rounds, has_third_place_match, accepted_levels, min_level, max_level')
           .eq('tournament_id', tournament.id)
           .order('name')
       ]);
@@ -1781,7 +1781,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
           .order('match_number', { ascending: true }),
         supabase
           .from('tournament_categories')
-          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, registration_fee, member_price, non_member_price, swiss_rounds, accepted_levels, min_level, max_level')
+          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, registration_fee, member_price, non_member_price, swiss_rounds, has_third_place_match, accepted_levels, min_level, max_level')
           .eq('tournament_id', tournament.id)
           .order('name')
       ]);
@@ -6312,6 +6312,9 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
           
         } else {
           const tournamentKnockoutStage = (currentTournament as any).knockout_stage || 'semifinals';
+          const tournamentHasThirdPlace = categories.length > 0
+            ? ((categories[0] as any).has_third_place_match ?? true)
+            : true;
           const teamMatches = generateTournamentSchedule(
             teams,
             numberOfCourts,
@@ -6322,7 +6325,9 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
             matchDuration,
             false,
             dailySchedules,
-            tournamentKnockoutStage
+            tournamentKnockoutStage,
+            outdoorCourtIndices,
+            tournamentHasThirdPlace
           );
           
           matchesToInsert = teamMatches.map(m => {
