@@ -129,7 +129,7 @@ Deno.serve(async (req: Request) => {
             <td style="background-color: #f9fafb; padding: 30px; text-align: center; border-radius: 0 0 12px 12px;">
               <p style="margin: 0; color: #6b7280; font-size: 14px;">
                 Este email foi enviado porque atualizou o seu endereco de email.<br>
-                Se nao solicitou esta alteracao, contacte o suporte.
+                Se nao solicitou esta alteracao, contacte o suporte em <a href="mailto:info@padel1.app" style="color: #2563eb;">info@padel1.app</a>.
               </p>
             </td>
           </tr>

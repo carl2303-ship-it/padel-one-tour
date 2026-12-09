@@ -617,7 +617,7 @@ export default function UserSettings({ onClose }: UserSettingsProps) {
                   )}
                   {!saasSubscription.stripe_subscription_id && (
                     <p className="text-xs text-gray-500">
-                      Licença manual — para alterações contacte info@boostpadel.store
+                      Licença manual — para alterações contacte info@padel1.app
                     </p>
                   )}
                 </div>

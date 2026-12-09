@@ -154,7 +154,7 @@ async function sendWebPush(
         JSON.stringify({
           aud: audience,
           exp: exp,
-          sub: "mailto:notifications@padeltournaments.app",
+          sub: "mailto:info@padel1.app",
         }),
       ),
     );

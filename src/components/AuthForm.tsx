@@ -366,8 +366,8 @@ export default function AuthForm({ onSuccess }: AuthFormProps) {
         <div className="mt-8 text-center text-sm text-slate-600 space-y-2">
           <p>
             Ainda não tem conta?{' '}
-            <a href="mailto:info@boostpadel.store" className="text-blue-600 hover:text-blue-700 font-medium">
-              Contacte-nos
+            <a href="mailto:info@padel1.app" className="text-blue-600 hover:text-blue-700 font-medium">
+              Contacte-nos (info@padel1.app)
             </a>
           </p>
           <p>
