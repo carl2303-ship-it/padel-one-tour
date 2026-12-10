@@ -99,7 +99,7 @@ export type TournamentCategory = {
   registration_fee?: number;
   member_price?: number;
   non_member_price?: number;
-  knockout_stage?: 'round_of_16' | 'quarterfinals' | 'semifinals' | 'final';
+  knockout_stage?: 'none' | 'round_of_16' | 'quarterfinals' | 'semifinals' | 'final';
   qualified_per_group?: number;
   swiss_rounds?: number | null;
   game_format?: '1set' | '3sets' | '2sets_stb'; // 1 set | melhor de 3 | melhor de 2 + super TB

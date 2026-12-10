@@ -20,7 +20,7 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
     name: '',
     number_of_groups: 0,
     max_teams: 16,
-    knockout_stage: 'quarterfinals' as 'round_of_16' | 'quarterfinals' | 'semifinals' | 'final',
+    knockout_stage: 'quarterfinals' as 'none' | 'round_of_16' | 'quarterfinals' | 'semifinals' | 'final',
     qualified_per_group: 2,
     swiss_rounds: 5,
     court_names: [] as string[],
@@ -148,10 +148,11 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
         tournament_id: tournamentId,
         name: newCategory.name,
         format: tournamentFormat,
-        number_of_groups: hasGroups ? newCategory.number_of_groups : 0,
+        number_of_groups: hasGroups ? Math.max(1, Number(newCategory.number_of_groups) || 1) : 0,
         max_teams: newCategory.max_teams,
         knockout_stage: hasGroups ? newCategory.knockout_stage : null,
-        qualified_per_group: hasGroups ? newCategory.qualified_per_group : null,
+        qualified_per_group:
+          hasGroups && newCategory.knockout_stage !== 'none' ? newCategory.qualified_per_group : null,
         swiss_rounds: isSwissFormat(tournamentFormat)
           ? Math.min(9, Math.max(3, newCategory.swiss_rounds || tournamentSwissRounds || 5))
           : null,
@@ -197,20 +198,70 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
     }
   };
 
+  const clearCategoryDrawData = async (categoryId: string) => {
+    const [{ error: matchesError }, { error: teamsError }, { error: playersError }] = await Promise.all([
+      supabase.from('matches').delete().eq('tournament_id', tournamentId).eq('category_id', categoryId),
+      supabase.from('teams').update({ group_name: null }).eq('tournament_id', tournamentId).eq('category_id', categoryId),
+      supabase.from('players').update({ group_name: null }).eq('tournament_id', tournamentId).eq('category_id', categoryId),
+    ]);
+    if (matchesError) throw matchesError;
+    if (teamsError) throw teamsError;
+    if (playersError) throw playersError;
+  };
+
   const handleUpdateCategory = async () => {
     if (!editingCategory) return;
+
+    const previous = categories.find((c) => c.id === editingCategory.id);
+    const hasGroups = isGroupsFormat(tournamentFormat);
+    const nextGroups = hasGroups ? Math.max(1, Number(editingCategory.number_of_groups) || 1) : 0;
+    const nextKnockout = hasGroups ? (editingCategory.knockout_stage || 'quarterfinals') : null;
+    const structureChanged =
+      !!previous &&
+      hasGroups &&
+      (Number(previous.number_of_groups || 0) !== nextGroups ||
+        (previous.knockout_stage || 'quarterfinals') !== nextKnockout);
+
+    if (structureChanged) {
+      const [{ count: matchCount }, { count: teamGroupCount }, { count: playerGroupCount }] = await Promise.all([
+        supabase
+          .from('matches')
+          .select('id', { count: 'exact', head: true })
+          .eq('tournament_id', tournamentId)
+          .eq('category_id', editingCategory.id),
+        supabase
+          .from('teams')
+          .select('id', { count: 'exact', head: true })
+          .eq('tournament_id', tournamentId)
+          .eq('category_id', editingCategory.id)
+          .not('group_name', 'is', null),
+        supabase
+          .from('players')
+          .select('id', { count: 'exact', head: true })
+          .eq('tournament_id', tournamentId)
+          .eq('category_id', editingCategory.id)
+          .not('group_name', 'is', null),
+      ]);
+
+      const hasDrawData = (matchCount || 0) > 0 || (teamGroupCount || 0) > 0 || (playerGroupCount || 0) > 0;
+      if (hasDrawData) {
+        const ok = confirm(
+          'Já existe sorteio/jogos nesta categoria. Ao alterar o número de grupos ou a fase eliminatória, os jogos e as atribuições de grupo desta categoria serão limpos. Depois é preciso voltar a sortear. Continuar?'
+        );
+        if (!ok) return;
+      }
+    }
 
     setLoading(true);
 
     try {
-      const hasGroups = isGroupsFormat(tournamentFormat);
       const updateData: Record<string, any> = {
         name: editingCategory.name,
         format: tournamentFormat,
-        number_of_groups: hasGroups ? editingCategory.number_of_groups : 0,
+        number_of_groups: nextGroups,
         max_teams: editingCategory.max_teams,
-        knockout_stage: hasGroups ? (editingCategory.knockout_stage || 'quarterfinals') : null,
-        qualified_per_group: hasGroups ? (editingCategory.qualified_per_group || 2) : null,
+        knockout_stage: nextKnockout,
+        qualified_per_group: hasGroups && nextKnockout !== 'none' ? (editingCategory.qualified_per_group || 2) : null,
         swiss_rounds: isSwissFormat(tournamentFormat)
           ? Math.min(9, Math.max(3, Number((editingCategory as any).swiss_rounds) || tournamentSwissRounds || 5))
           : null,
@@ -229,32 +280,37 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
       }
       if (error) throw error;
 
-      const wantsThirdPlace = (editingCategory as any).has_third_place_match ?? true;
-      if (!wantsThirdPlace) {
-        // Remover residual de classificação / pequena final quando a config a desactiva
-        await supabase
-          .from('matches')
-          .delete()
-          .eq('tournament_id', tournamentId)
-          .eq('category_id', editingCategory.id)
-          .in('round', [
-            '3rd_place',
-            'mixed_3rd_place',
-            'third_place',
-            'crossed_r3_3rd_place',
-            '5th_semi',
-            '5th_place',
-            '7th_place',
-            'consolation',
-          ]);
+      if (structureChanged) {
+        await clearCategoryDrawData(editingCategory.id);
+      } else {
+        const wantsThirdPlace = (editingCategory as any).has_third_place_match ?? true;
+        if (!wantsThirdPlace) {
+          // Remover residual de classificação / pequena final quando a config a desactiva
+          await supabase
+            .from('matches')
+            .delete()
+            .eq('tournament_id', tournamentId)
+            .eq('category_id', editingCategory.id)
+            .in('round', [
+              '3rd_place',
+              'mixed_3rd_place',
+              'third_place',
+              'crossed_r3_3rd_place',
+              '5th_semi',
+              '5th_place',
+              '7th_place',
+              'consolation',
+            ]);
+        }
       }
 
       setEditingCategory(null);
       await loadCategories();
       onCategoriesUpdated();
-    } catch (error) {
+    } catch (error: any) {
       console.error('Error updating category:', error);
-      alert('Failed to update category');
+      const detail = error?.message || error?.details || error?.hint || '';
+      alert(detail ? `Falha ao actualizar categoria: ${detail}` : 'Failed to update category');
     } finally {
       setLoading(false);
     }
@@ -327,10 +383,10 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
                     </label>
                     <input
                       type="number"
-                      min="2"
+                      min="1"
                       max="10"
                       value={newCategory.number_of_groups}
-                      onChange={(e) => setNewCategory({ ...newCategory, number_of_groups: parseInt(e.target.value) || 0 })}
+                      onChange={(e) => setNewCategory({ ...newCategory, number_of_groups: Math.max(1, parseInt(e.target.value) || 1) })}
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                     />
                   </div>
@@ -345,6 +401,7 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
                       value={newCategory.qualified_per_group}
                       onChange={(e) => setNewCategory({ ...newCategory, qualified_per_group: parseInt(e.target.value) || 2 })}
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                      disabled={newCategory.knockout_stage === 'none'}
                     />
                   </div>
                   <div>
@@ -678,10 +735,10 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
                                 </label>
                                 <input
                                   type="number"
-                                  min="2"
+                                  min="1"
                                   max="10"
                                   value={editingCategory.number_of_groups}
-                                  onChange={(e) => setEditingCategory({ ...editingCategory, number_of_groups: parseInt(e.target.value) || 0 })}
+                                  onChange={(e) => setEditingCategory({ ...editingCategory, number_of_groups: Math.max(1, parseInt(e.target.value) || 1) })}
                                   className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                                 />
                               </div>
@@ -696,6 +753,7 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
                                   value={editingCategory.qualified_per_group || 2}
                                   onChange={(e) => setEditingCategory({ ...editingCategory, qualified_per_group: parseInt(e.target.value) || 2 })}
                                   className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                                  disabled={(editingCategory.knockout_stage || 'quarterfinals') === 'none'}
                                 />
                               </div>
                               <div>
