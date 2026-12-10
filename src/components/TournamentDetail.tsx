@@ -8179,7 +8179,9 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
                   controlledSortBy={matchViewSortBy}
                   onSortByChange={setMatchViewSortBy}
                   matchDurationMinutes={currentTournament.match_duration_minutes || 30}
-                  dayStartTime={currentTournament.start_time || '09:00'}
+                  dayStartTime={currentTournament.daily_start_time || currentTournament.start_time || '09:00'}
+                  dayEndTime={currentTournament.daily_end_time || currentTournament.end_time || '21:00'}
+                  dailySchedules={currentTournament.daily_schedules || []}
                   outdoorCourtKeys={outdoorCourtKeys}
                   outdoorCountMatches={matches as MatchWithTeams[]}
                 />

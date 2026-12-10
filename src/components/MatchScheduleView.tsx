@@ -16,6 +16,16 @@ type MatchWithTeams = Match & {
 
 type SortOption = 'time' | 'court' | 'group' | 'courts_grid';
 
+type DayScheduleWindow = {
+  date: string;
+  start_time: string;
+  end_time: string;
+};
+
+/** Extra hours shown before predicted day start / after predicted day end. */
+const GRID_PAD_BEFORE_MS = 2 * 60 * 60 * 1000;
+const GRID_PAD_AFTER_MS = 3 * 60 * 60 * 1000;
+
 type MatchScheduleViewProps = {
   matches: MatchWithTeams[];
   isIndividualRoundRobin: boolean;
@@ -30,6 +40,10 @@ type MatchScheduleViewProps = {
   onSortByChange?: (sortBy: SortOption) => void;
   matchDurationMinutes?: number;
   dayStartTime?: string;
+  /** Predicted end of the day window (tournament/daily schedule). */
+  dayEndTime?: string;
+  /** Per-day windows when the tournament uses daily_schedules. */
+  dailySchedules?: DayScheduleWindow[];
   /** Court keys (name and/or "1","2"…) that are outdoor. Empty = hide outdoor badges. */
   outdoorCourtKeys?: string[];
   /** Prefer full match list for outdoor counts when `matches` is filtered. */
@@ -50,6 +64,8 @@ export default function MatchScheduleView({
   onSortByChange,
   matchDurationMinutes = 30,
   dayStartTime = '09:00',
+  dayEndTime = '21:00',
+  dailySchedules = [],
   outdoorCourtKeys = [],
   outdoorCountMatches,
 }: MatchScheduleViewProps) {
@@ -139,10 +155,26 @@ export default function MatchScheduleView({
   const wasDraggedRef = useRef(false);
   const dragMatchIdRef = useRef<string | null>(null);
 
+  const resolveDayWindow = useCallback((dayKey: string): { start: string; end: string } => {
+    const schedule = dailySchedules.find((s) => s.date === dayKey);
+    if (schedule) {
+      return {
+        start: schedule.start_time || dayStartTime || '09:00',
+        end: schedule.end_time || dayEndTime || '21:00',
+      };
+    }
+    return {
+      start: dayStartTime || '09:00',
+      end: dayEndTime || '21:00',
+    };
+  }, [dailySchedules, dayStartTime, dayEndTime]);
+
   /** Snap a timestamp to the grid slot (same logic as buildCourtsGridModel). */
   const snapToGridSlot = useCallback((ts: number): number => {
     const d = new Date(ts);
-    const [startH, startM] = (dayStartTime || '09:00').split(':').map(Number);
+    const dayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const { start } = resolveDayWindow(dayKey);
+    const [startH, startM] = start.split(':').map(Number);
     const anchorTs = new Date(
       d.getFullYear(),
       d.getMonth(),
@@ -156,7 +188,7 @@ export default function MatchScheduleView({
     const offset = ts - anchorTs;
     const slotIndex = Math.floor(offset / durationMs);
     return anchorTs + slotIndex * durationMs;
-  }, [dayStartTime, matchDurationMinutes]);
+  }, [resolveDayWindow, matchDurationMinutes]);
 
   const handleDragStart = useCallback((e: React.DragEvent, matchId: string) => {
     e.dataTransfer.setData('text/plain', matchId);
@@ -955,8 +987,11 @@ export default function MatchScheduleView({
       const courts = [...courtSet].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 
       const [yy, mm, dd] = dayKey.split('-').map(Number);
-      const [startH, startM] = (dayStartTime || '09:00').split(':').map(Number);
+      const { start: windowStart, end: windowEnd } = resolveDayWindow(dayKey);
+      const [startH, startM] = windowStart.split(':').map(Number);
+      const [endH, endM] = windowEnd.split(':').map(Number);
       const anchorTs = new Date(yy, mm - 1, dd, startH || 0, startM || 0, 0, 0).getTime();
+      const windowEndTs = new Date(yy, mm - 1, dd, endH || 0, endM || 0, 0, 0).getTime();
 
       const snapToSlot = (matchTs: number): number => {
         const offset = matchTs - anchorTs;
@@ -980,8 +1015,15 @@ export default function MatchScheduleView({
       for (const ts of matchSlots.values()) allUsedSlots.add(ts);
 
       const sortedUsed = [...allUsedSlots].sort((a, b) => a - b);
-      const minSlot = sortedUsed[0];
-      const maxSlot = sortedUsed[sortedUsed.length - 1];
+      // Visible/usable range: predicted window ± padding, union with any scheduled slots.
+      const paddedMin = snapToSlot(anchorTs - GRID_PAD_BEFORE_MS);
+      const paddedMax = snapToSlot(windowEndTs + GRID_PAD_AFTER_MS);
+      let minSlot = paddedMin;
+      let maxSlot = paddedMax;
+      if (sortedUsed.length > 0) {
+        minSlot = Math.min(minSlot, sortedUsed[0]);
+        maxSlot = Math.max(maxSlot, sortedUsed[sortedUsed.length - 1]);
+      }
 
       const slotTimestamps: number[] = [];
       for (let ts = minSlot; ts <= maxSlot; ts += durationMs) {
