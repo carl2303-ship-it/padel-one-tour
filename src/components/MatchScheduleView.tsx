@@ -26,6 +26,94 @@ type DayScheduleWindow = {
 const GRID_PAD_BEFORE_MS = 2 * 60 * 60 * 1000;
 const GRID_PAD_AFTER_MS = 3 * 60 * 60 * 1000;
 
+/** Player/team keys that occupy a match (for conflict detection). */
+function getMatchOccupantIds(match: MatchWithTeams, isIndividual: boolean): string[] {
+  const ids: string[] = [];
+  if (isIndividual) {
+    const m = match as MatchWithTeams & {
+      player1_individual_id?: string | null;
+      player2_individual_id?: string | null;
+      player3_individual_id?: string | null;
+      player4_individual_id?: string | null;
+    };
+    for (const id of [
+      m.player1_individual_id,
+      m.player2_individual_id,
+      m.player3_individual_id,
+      m.player4_individual_id,
+    ]) {
+      if (id) ids.push(`p:${id}`);
+    }
+    return ids;
+  }
+
+  const pushPlayer = (player: Player | null | undefined) => {
+    if (player?.id) ids.push(`p:${player.id}`);
+  };
+  pushPlayer(match.team1?.player1);
+  pushPlayer(match.team1?.player2);
+  pushPlayer(match.team2?.player1);
+  pushPlayer(match.team2?.player2);
+  // Fallback when team nested players are not hydrated yet
+  if (ids.length === 0) {
+    if (match.team1_id) ids.push(`t:${match.team1_id}`);
+    if (match.team2_id) ids.push(`t:${match.team2_id}`);
+  }
+  return ids;
+}
+
+/**
+ * Same player/team on two matches with overlapping time windows on different courts.
+ * Marks ALL matches involved (both sides). Cancelled / BYE / unscheduled skipped.
+ */
+function computePlayerConflictMatchIds(
+  list: MatchWithTeams[],
+  durationMinutes: number,
+  isIndividual: boolean
+): Set<string> {
+  const durationMs = Math.max(1, durationMinutes) * 60 * 1000;
+  type Entry = {
+    id: string;
+    court: string;
+    start: number;
+    end: number;
+    occupants: string[];
+  };
+
+  const entries: Entry[] = [];
+  for (const m of list) {
+    if (!m.scheduled_time || m.status === 'cancelled') continue;
+    const court = (m.court || '').trim();
+    if (!court || court === 'BYE') continue;
+    const occupants = getMatchOccupantIds(m, isIndividual);
+    if (occupants.length === 0) continue;
+    const start = new Date(m.scheduled_time).getTime();
+    if (Number.isNaN(start)) continue;
+    entries.push({
+      id: m.id,
+      court,
+      start,
+      end: start + durationMs,
+      occupants,
+    });
+  }
+
+  const conflicting = new Set<string>();
+  for (let i = 0; i < entries.length; i++) {
+    const a = entries[i];
+    for (let j = i + 1; j < entries.length; j++) {
+      const b = entries[j];
+      if (a.court === b.court) continue;
+      if (!(a.start < b.end && b.start < a.end)) continue;
+      const aSet = new Set(a.occupants);
+      if (!b.occupants.some((id) => aSet.has(id))) continue;
+      conflicting.add(a.id);
+      conflicting.add(b.id);
+    }
+  }
+  return conflicting;
+}
+
 type MatchScheduleViewProps = {
   matches: MatchWithTeams[];
   isIndividualRoundRobin: boolean;
@@ -1068,6 +1156,49 @@ export default function MatchScheduleView({
     return result;
   };
 
+  // Live conflict set: after drop uses localMatches; while dragging, project target slot.
+  const matchesForConflictCheck = (() => {
+    if (!dragMatchId || !dropTarget) return localMatches;
+    const draggedMatch = localMatches.find((m) => m.id === dragMatchId);
+    if (!draggedMatch?.scheduled_time) return localMatches;
+
+    const targetCourtTrim = dropTarget.court.trim();
+    const targetSlotTs = new Date(dropTarget.time).getTime();
+    const draggedSlotTs = snapToGridSlot(new Date(draggedMatch.scheduled_time).getTime());
+    const prevCourt = (draggedMatch.court || '').trim();
+    const sameSlot = draggedSlotTs === targetSlotTs;
+    const samePosition = sameSlot && prevCourt === targetCourtTrim;
+    if (samePosition) return localMatches;
+
+    const existingMatch = localMatches.find((m) => {
+      if (m.id === dragMatchId || !m.scheduled_time) return false;
+      if ((m.court || '').trim() !== targetCourtTrim) return false;
+      return snapToGridSlot(new Date(m.scheduled_time).getTime()) === targetSlotTs;
+    });
+
+    const prevTime = draggedMatch.scheduled_time;
+    const draggedNewTime = sameSlot ? prevTime : dropTarget.time;
+    const existingNewTime = sameSlot
+      ? existingMatch?.scheduled_time || prevTime
+      : prevTime;
+
+    return localMatches.map((m) => {
+      if (m.id === dragMatchId) {
+        return { ...m, scheduled_time: draggedNewTime, court: targetCourtTrim };
+      }
+      if (existingMatch && m.id === existingMatch.id) {
+        return { ...m, scheduled_time: existingNewTime!, court: prevCourt };
+      }
+      return m;
+    });
+  })();
+
+  const conflictingMatchIds = computePlayerConflictMatchIds(
+    matchesForConflictCheck,
+    matchDurationMinutes,
+    isIndividualRoundRobin
+  );
+
   const renderMatchCell = (match: MatchWithTeams) => {
     const categoryColor = match.category_id ? getCategoryColor(match.category_id) : '#6B7280';
     const bgColor = match.category_id ? `${categoryColor}18` : '#f3f4f6';
@@ -1076,6 +1207,7 @@ export default function MatchScheduleView({
     const categoryLabel = getCategoryLabel(match);
     const isCompleted = match.status === 'completed';
     const beingDragged = dragMatchId === match.id;
+    const hasPlayerConflict = conflictingMatchIds.has(match.id);
 
     const side1 = isIndividualRoundRobin
       ? `${getPlayerName((match as any).player1_individual_id)} / ${getPlayerName((match as any).player2_individual_id)}`
@@ -1101,8 +1233,9 @@ export default function MatchScheduleView({
         role="button"
         tabIndex={0}
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') onMatchClick(match.id); }}
-        className={`h-full w-full p-2 rounded-md border-l-4 cursor-grab active:cursor-grabbing hover:ring-2 hover:ring-blue-400 transition text-[11px] leading-tight ${isCompleted ? 'opacity-70' : ''} ${beingDragged ? 'opacity-40 ring-2 ring-blue-500 scale-95' : ''}`}
-        style={{ borderLeftColor: categoryColor, backgroundColor: bgColor }}
+        title={hasPlayerConflict ? 'Conflito: o mesmo jogador está em campos diferentes ao mesmo tempo' : undefined}
+        className={`h-full w-full p-2 rounded-md border-l-4 cursor-grab active:cursor-grabbing transition text-[11px] leading-tight ${isCompleted ? 'opacity-70' : ''} ${beingDragged ? 'opacity-40 ring-2 ring-blue-500 scale-95' : ''} ${hasPlayerConflict ? 'ring-2 ring-red-600 border border-red-600 shadow-[0_0_0_1px_rgba(220,38,38,0.35)]' : 'hover:ring-2 hover:ring-blue-400'}`}
+        style={{ borderLeftColor: hasPlayerConflict ? '#dc2626' : categoryColor, backgroundColor: bgColor }}
       >
         <div className="flex items-center justify-between gap-1 mb-1">
           <span className="font-bold text-gray-700">#{match.match_number}</span>
@@ -1512,6 +1645,14 @@ export default function MatchScheduleView({
               <LayoutGrid className="w-5 h-5 text-blue-600" />
               <h2 className="text-lg font-bold text-gray-900">{printTitle || 'Grelha de Campos'}</h2>
               <span className="text-sm text-gray-500">{localMatches.length} jogos</span>
+              {conflictingMatchIds.size > 0 && (
+                <span
+                  className="text-xs font-semibold text-red-700 bg-red-50 border border-red-300 rounded px-2 py-0.5"
+                  title="Jogos com o mesmo jogador em campos diferentes no mesmo horário"
+                >
+                  {conflictingMatchIds.size} conflito{conflictingMatchIds.size === 1 ? '' : 's'} de jogador
+                </span>
+              )}
             </div>
             <button
               onClick={() => setSortBy('time')}
