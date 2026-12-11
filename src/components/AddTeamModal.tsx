@@ -14,6 +14,10 @@ import { X, Plus, Search } from 'lucide-react';
 import { useI18n } from '../lib/i18nContext';
 import { recalculateSeedsByLevel } from '../lib/levelSeeding';
 import { ensureOrganizerPlayerAccount, parseLevelInput } from '../lib/organizerPlayerAccount';
+import {
+  alreadyRegisteredTeamMessage,
+  findTeamsUsingPlayerIds,
+} from '../lib/teamRegistrationGuards';
 import PlayerLevelCategoryFields from './PlayerLevelCategoryFields';
 
 const sendWelcomeEmail = async (
@@ -430,10 +434,27 @@ export default function AddTeamModal({ tournamentId, onClose, onSuccess, lockedC
         return;
       }
 
+      const trimmedTeamName = teamName.trim();
+      if (!trimmedTeamName) {
+        setError('Nome da equipa é obrigatório');
+        setLoading(false);
+        return;
+      }
+
+      const conflicts = await findTeamsUsingPlayerIds(tournamentId, [
+        finalPlayer1Id,
+        finalPlayer2Id,
+      ]);
+      if (conflicts.length > 0) {
+        setError(alreadyRegisteredTeamMessage(conflicts));
+        setLoading(false);
+        return;
+      }
+
       const { error: submitError } = await supabase.from('teams').insert([
         {
           tournament_id: tournamentId,
-          name: teamName,
+          name: trimmedTeamName,
           player1_id: finalPlayer1Id,
           player2_id: finalPlayer2Id,
           seed: seed === '' ? null : seed,

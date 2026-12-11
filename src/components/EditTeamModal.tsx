@@ -14,6 +14,10 @@ import { X, Trash2, Search } from 'lucide-react';
 import { useI18n } from '../lib/i18nContext';
 import { recalculateSeedsByLevel } from '../lib/levelSeeding';
 import { deleteTeamAndPlayers, removeReplacedTeamPlayers } from '../lib/deleteTeamRegistration';
+import {
+  alreadyRegisteredTeamMessage,
+  findTeamsUsingPlayerIds,
+} from '../lib/teamRegistrationGuards';
 
 type Player = OrganizerPickerPlayer;
 
@@ -303,11 +307,29 @@ export default function EditTeamModal({ team, tournamentId, onClose, onSuccess }
           .eq('id', player2Id);
       }
 
+      const trimmedTeamName = teamName.trim();
+      if (!trimmedTeamName) {
+        setError('Nome da equipa é obrigatório');
+        setLoading(false);
+        return;
+      }
+
+      const conflicts = await findTeamsUsingPlayerIds(
+        tournamentId,
+        [finalPlayer1Id, finalPlayer2Id],
+        { excludeTeamId: team.id }
+      );
+      if (conflicts.length > 0) {
+        setError(alreadyRegisteredTeamMessage(conflicts));
+        setLoading(false);
+        return;
+      }
+
       // Atualizar a equipa
       const { error: updateError } = await supabase
         .from('teams')
         .update({
-          name: teamName,
+          name: trimmedTeamName,
           seed: seed === '' ? null : seed,
           category_id: categoryId || null,
           player1_id: finalPlayer1Id,
