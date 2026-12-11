@@ -68,6 +68,7 @@ export type Player = {
   category_id?: string | null;
   player_account_id?: string | null;
   payment_status?: 'pending' | 'paid' | 'exempt';
+  payment_method?: 'cash' | 'card' | null;
   payment_transaction_id?: string | null;
   final_position?: number | null;
   group_name?: string | null;

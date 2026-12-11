@@ -296,7 +296,24 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
   const handlePlayerRealtime = async (payload: any) => {
     const { eventType, new: newRecord } = payload;
     if (eventType === 'UPDATE' && newRecord) {
-      setIndividualPlayers(prev => prev.map(p => p.id === newRecord.id ? { ...p, ...newRecord } : p));
+      // Sync payment_status (and other player fields) into both individual list
+      // and nested team players — Manager marks paid without Tour needing refresh.
+      setIndividualPlayers(prev =>
+        prev.map(p => (p.id === newRecord.id ? { ...p, ...newRecord } : p))
+      );
+      setTeams(prev =>
+        prev.map(team => ({
+          ...team,
+          player1:
+            team.player1?.id === newRecord.id
+              ? { ...team.player1, ...newRecord }
+              : team.player1,
+          player2:
+            team.player2?.id === newRecord.id
+              ? { ...team.player2, ...newRecord }
+              : team.player2,
+        }))
+      );
     } else {
       fetchTournamentData();
     }
