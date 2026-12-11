@@ -656,15 +656,17 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
 
       const ownerId = (currentTournament as any).user_id || user.id;
       if (newStatus === 'paid') {
+        // players.id as reference so same person in 2 categories = 2 ledger rows (HUB-169)
+        const catName = categories.find(c => c.id === player.category_id)?.name;
         const rpcParams: Record<string, unknown> = {
           p_club_owner_id: ownerId,
           p_player_name: (player.name || '').trim(),
           p_player_phone: phoneForTx,
           p_transaction_type: 'tournament',
           p_amount: priceInfo.amount,
-          p_reference_id: currentTournament.id,
-          p_reference_type: 'tournament',
-          p_notes: `Torneio: ${currentTournament.name} (${priceInfo.label}, pagamento no local)`,
+          p_reference_id: player.id,
+          p_reference_type: 'tournament_player',
+          p_notes: `Torneio: ${currentTournament.name}${catName ? ' - ' + catName : ''} (${priceInfo.label}, pagamento no local)`,
         };
         if (playerAccountId) rpcParams.p_player_account_id = playerAccountId;
         const { error: insertTxError } = await supabase.rpc('insert_player_transaction', rpcParams);
@@ -672,8 +674,8 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
       } else {
         const { error: deleteTxError } = await supabase.rpc('delete_player_transaction', {
           p_club_owner_id: ownerId,
-          p_reference_id: currentTournament.id,
-          p_reference_type: 'tournament',
+          p_reference_id: player.id,
+          p_reference_type: 'tournament_player',
           p_player_name: (player.name || '').trim(),
           p_player_phone: phoneForTx === 'unknown' ? null : phoneForTx,
         });
