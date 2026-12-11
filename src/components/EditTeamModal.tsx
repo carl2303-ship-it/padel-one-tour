@@ -194,15 +194,12 @@ export default function EditTeamModal({ team, tournamentId, onClose, onSuccess }
       throw new Error('Jogador não encontrado');
     }
 
-    // Se já está no torneio atual, atualizar categoria se necessário e retornar o mesmo ID
-    if (!isRosterPlayerId(playerId) && existingPlayer.tournament_id === tournamentId) {
-      if (categoryId && existingPlayer.category_id !== categoryId) {
-        const { error } = await supabase
-          .from('players')
-          .update({ category_id: categoryId })
-          .eq('id', playerId);
-        if (error) throw error;
-      }
+    // Same tournament + same category → reuse. Different category → new row (2 fee lines).
+    if (
+      !isRosterPlayerId(playerId) &&
+      existingPlayer.tournament_id === tournamentId &&
+      (existingPlayer.category_id || null) === (categoryId || null)
+    ) {
       return playerId;
     }
 
@@ -317,7 +314,11 @@ export default function EditTeamModal({ team, tournamentId, onClose, onSuccess }
       const conflicts = await findTeamsUsingPlayerIds(
         tournamentId,
         [finalPlayer1Id, finalPlayer2Id],
-        { excludeTeamId: team.id }
+        {
+          excludeTeamId: team.id,
+          categoryId: categoryId || null,
+          sameCategoryOnly: true,
+        }
       );
       if (conflicts.length > 0) {
         setError(alreadyRegisteredTeamMessage(conflicts));

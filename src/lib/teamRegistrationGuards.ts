@@ -7,11 +7,19 @@ export type ConflictingTeam = {
   category_id: string | null;
 };
 
+export type TeamPlayerConflictOptions = {
+  excludeTeamId?: string;
+  /** When set, only teams in this category conflict (null = uncategorized). */
+  categoryId?: string | null;
+  /** If true (default), ignore teams in other categories — dual-category regs are allowed. */
+  sameCategoryOnly?: boolean;
+};
+
 /** Teams in this tournament that already use any of the given player row IDs. */
 export async function findTeamsUsingPlayerIds(
   tournamentId: string,
   playerIds: string[],
-  options?: { excludeTeamId?: string }
+  options?: TeamPlayerConflictOptions
 ): Promise<ConflictingTeam[]> {
   const ids = [...new Set(playerIds.filter(Boolean))];
   if (ids.length === 0) return [];
@@ -40,16 +48,24 @@ export async function findTeamsUsingPlayerIds(
   for (const row of [...(asP1 || []), ...(asP2 || [])]) {
     byId.set(row.id, row as ConflictingTeam);
   }
-  return [...byId.values()];
+
+  let teams = [...byId.values()];
+  const sameCategoryOnly = options?.sameCategoryOnly !== false;
+  if (sameCategoryOnly && options && 'categoryId' in options) {
+    const cat = options.categoryId ?? null;
+    teams = teams.filter((t) => (t.category_id || null) === cat);
+  }
+  return teams;
 }
 
 /**
- * Find teams whose player1/player2 phone matches any of the given numbers
- * (tournament-wide — not limited to one category).
+ * Find teams whose player1/player2 phone matches any of the given numbers.
+ * By default only conflicts within the same category (dual-category = 2 fees OK).
  */
 export async function findTeamsUsingPhones(
   tournamentId: string,
-  phones: string[]
+  phones: string[],
+  options?: TeamPlayerConflictOptions
 ): Promise<ConflictingTeam[]> {
   const normalized = [...new Set(phones.map((p) => normalizePhone(p) || p.trim()).filter(Boolean))];
   if (normalized.length === 0) return [];
@@ -71,11 +87,13 @@ export async function findTeamsUsingPhones(
     })
     .map((p) => p.id as string);
 
-  return findTeamsUsingPlayerIds(tournamentId, matchingPlayerIds);
+  return findTeamsUsingPlayerIds(tournamentId, matchingPlayerIds, options);
 }
 
 export function alreadyRegisteredTeamMessage(teams: ConflictingTeam[]): string {
-  if (teams.length === 0) return 'Este jogador já está inscrito numa equipa neste torneio.';
+  if (teams.length === 0) {
+    return 'Este jogador já está inscrito numa equipa nesta categoria.';
+  }
   const names = teams.map((t) => t.name.trim() || 'Equipa').join(', ');
-  return `Este jogador já está inscrito neste torneio (${names}).`;
+  return `Este jogador já está inscrito nesta categoria (${names}).`;
 }

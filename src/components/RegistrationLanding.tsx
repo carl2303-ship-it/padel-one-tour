@@ -807,10 +807,16 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
         : '';
       const isIndividual = isIndividualFormat();
       if (isIndividual) {
-        const { data: existingPlayers } = await supabase
+        let dupQuery = supabase
           .from('players')
-          .select('id, phone_number')
+          .select('id, phone_number, category_id')
           .eq('tournament_id', tournament.id);
+        if (formData.categoryId) {
+          dupQuery = dupQuery.eq('category_id', formData.categoryId);
+        } else {
+          dupQuery = dupQuery.is('category_id', null);
+        }
+        const { data: existingPlayers } = await dupQuery;
         const alreadyIn = (existingPlayers || []).some(
           (p: { phone_number?: string | null }) =>
             p.phone_number &&
@@ -818,13 +824,16 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
               normalizePhoneKey(p.phone_number) === normalizePhoneKey(p1Phone))
         );
         if (alreadyIn) {
-          setError('Este jogador já está inscrito neste torneio.');
+          setError('Este jogador já está inscrito nesta categoria.');
           setLoading(false);
           return;
         }
       } else {
         const phonesToCheck = [p1Phone, p2PhoneEarly].filter(Boolean);
-        const existingTeamReg = await findTeamsUsingPhones(tournament.id, phonesToCheck);
+        const existingTeamReg = await findTeamsUsingPhones(tournament.id, phonesToCheck, {
+          categoryId: formData.categoryId || null,
+          sameCategoryOnly: true,
+        });
         if (existingTeamReg.length > 0) {
           setError(alreadyRegisteredTeamMessage(existingTeamReg));
           setLoading(false);

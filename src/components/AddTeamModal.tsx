@@ -301,9 +301,15 @@ export default function AddTeamModal({ tournamentId, onClose, onSuccess, lockedC
       throw new Error('Jogador não encontrado');
     }
 
-    if (!isRosterPlayerId(playerId) && existingPlayer.tournament_id === tournamentId) {
+    // Same tournament + same category → reuse row.
+    // Different category → fall through and insert a NEW players row so Bar/caixa
+    // shows one fee line per category (HUB-169 dual-category cash ops).
+    if (
+      !isRosterPlayerId(playerId) &&
+      existingPlayer.tournament_id === tournamentId &&
+      (existingPlayer.category_id || null) === (targetCategoryId || null)
+    ) {
       const updates: Record<string, string | boolean | null> = {};
-      if (existingPlayer.category_id !== targetCategoryId) updates.category_id = targetCategoryId;
       if (wantsDinner !== !!existingPlayer.wants_dinner) updates.wants_dinner = wantsDinner;
       const normalizedPhone = normalizePhone(existingPlayer.phone_number);
       if (normalizedPhone && normalizedPhone !== existingPlayer.phone_number) {
@@ -441,10 +447,11 @@ export default function AddTeamModal({ tournamentId, onClose, onSuccess, lockedC
         return;
       }
 
-      const conflicts = await findTeamsUsingPlayerIds(tournamentId, [
-        finalPlayer1Id,
-        finalPlayer2Id,
-      ]);
+      const conflicts = await findTeamsUsingPlayerIds(
+        tournamentId,
+        [finalPlayer1Id, finalPlayer2Id],
+        { categoryId: effectiveCategoryId, sameCategoryOnly: true }
+      );
       if (conflicts.length > 0) {
         setError(alreadyRegisteredTeamMessage(conflicts));
         setLoading(false);
