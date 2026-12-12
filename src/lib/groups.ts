@@ -2212,20 +2212,28 @@ export function calculateTeamQualificationConfig(
 
   const safeGroups = Math.max(1, numberOfGroups);
   const stageQualified = teamKnockoutSizes[knockoutStage] ?? 4;
-  // The bracket is generated from knockout_stage, so an override that would
-  // qualify more teams than it holds (e.g. 3 groups × 2 for semifinals) is
-  // capped: fewer direct places per group + best-placed extras.
+
+  // Bracket size comes from knockout_stage (QF=8, SF=4, …). Override only
+  // chooses how many places are taken directly per group; extras (best 3rds,
+  // etc.) always pad up to the stage size. Cap directs so we never exceed the
+  // bracket (e.g. 3×2 into semifinals → 1 per group + 1 best 2nd).
+  if (stageQualified <= 0) {
+    return {
+      qualifiedPerGroup: 0,
+      extraBestNeeded: 0,
+      totalQualified: 0,
+      knockoutStage,
+      extraFromPosition: 1,
+      entryRoundMatchCount: 0,
+    };
+  }
+
   const hasOverride = qualifiedPerGroupOverride != null && qualifiedPerGroupOverride > 0;
-  const overrideExceedsStage =
-    hasOverride && stageQualified > 0 && safeGroups * qualifiedPerGroupOverride! > stageQualified;
-  const qualifiedPerGroup =
-    hasOverride && !overrideExceedsStage
-      ? qualifiedPerGroupOverride!
-      : Math.max(1, Math.floor(stageQualified / safeGroups));
-  const totalQualified =
-    hasOverride && !overrideExceedsStage
-      ? safeGroups * qualifiedPerGroup
-      : stageQualified;
+  const maxDirectPerGroup = Math.max(1, Math.floor(stageQualified / safeGroups));
+  const qualifiedPerGroup = hasOverride
+    ? Math.min(qualifiedPerGroupOverride!, maxDirectPerGroup)
+    : maxDirectPerGroup;
+  const totalQualified = stageQualified;
   const extraBestNeeded = Math.max(0, totalQualified - qualifiedPerGroup * safeGroups);
 
   return {
@@ -2641,20 +2649,53 @@ async function populateTeamPlacementForCategory(
       categoryRow?.format === 'groups_knockout' || categoryRow?.format == null;
     if (!isGroupsKnockoutCategory) return null;
 
+    // Prefer config-derived entry size; if the stored bracket differs (legacy
+    // schedules), fall back to the actual first knockout round present so we
+    // never leave QFs stuck on seed placeholders after groups finish.
+    const tryRound = (
+      matches: typeof ko,
+      expected: number,
+      label: string,
+      nextRound: typeof ko,
+      staleRounds: EntryRound['staleRounds']
+    ): EntryRound | null => {
+      if (matches.length === expected) {
+        return { matches, label, nextRound, staleRounds };
+      }
+      return null;
+    };
+
     if (entryCount >= 8) {
-      if (ro16.length !== entryCount) return null;
-      return {
-        matches: ro16,
-        label: 'RO16',
-        nextRound: qfs,
-        staleRounds: [
-          { matches: qfs.slice(Math.ceil(entryCount / 2)), label: 'QF-extra' },
-          { matches: semis.slice(Math.ceil(entryCount / 4)), label: 'SF-extra' },
-        ],
-      };
+      const hit = tryRound(ro16, entryCount, 'RO16', qfs, [
+        { matches: qfs.slice(Math.ceil(entryCount / 2)), label: 'QF-extra' },
+        { matches: semis.slice(Math.ceil(entryCount / 4)), label: 'SF-extra' },
+      ]);
+      if (hit) return hit;
     }
     if (entryCount === 4) {
-      if (qfs.length !== entryCount) return null;
+      const hit = tryRound(qfs, entryCount, 'QF', semis, [{ matches: ro16, label: 'RO16' }]);
+      if (hit) return hit;
+    }
+    if (entryCount === 2) {
+      const hit = tryRound(semis, entryCount, 'SF', finals, [
+        { matches: qfs, label: 'QF' },
+        { matches: ro16, label: 'RO16' },
+      ]);
+      if (hit) return hit;
+    }
+    if (entryCount === 1) {
+      const hit = tryRound(finals, entryCount, 'F', [], [
+        { matches: semis, label: 'SF' },
+        { matches: qfs, label: 'QF' },
+        { matches: ro16, label: 'RO16' },
+      ]);
+      if (hit) return hit;
+    }
+
+    // Legacy / misconfigured categories: if a QF bracket exists and we have
+    // enough qualifiers, populate it even when entryCount drifted (e.g. old
+    // 3×2 override that under-filled an 8-team quarterfinal stage).
+    if (qfs.length === 4 && overallQualified.length >= 8) {
       return {
         matches: qfs,
         label: 'QF',
@@ -2662,22 +2703,12 @@ async function populateTeamPlacementForCategory(
         staleRounds: [{ matches: ro16, label: 'RO16' }],
       };
     }
-    if (entryCount === 2) {
-      if (semis.length !== entryCount) return null;
+    if (semis.length === 2 && qfs.length === 0 && ro16.length === 0 && overallQualified.length >= 4) {
       return {
         matches: semis,
         label: 'SF',
         nextRound: finals,
         staleRounds: [{ matches: qfs, label: 'QF' }, { matches: ro16, label: 'RO16' }],
-      };
-    }
-    if (entryCount === 1) {
-      if (finals.length !== entryCount) return null;
-      return {
-        matches: finals,
-        label: 'F',
-        nextRound: [],
-        staleRounds: [{ matches: semis, label: 'SF' }, { matches: qfs, label: 'QF' }, { matches: ro16, label: 'RO16' }],
       };
     }
     return null;

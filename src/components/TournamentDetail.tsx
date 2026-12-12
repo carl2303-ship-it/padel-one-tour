@@ -1903,15 +1903,25 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
             if (lastFingerprint === fingerprint) {
               continue;
             }
-            gkSyncFingerprintRef.current.set(cat.id, fingerprint);
+            // Remember intent only after populate runs; otherwise a silent no-op
+            // (e.g. entry-round mismatch) would permanently block retries.
             categoriesNeedingSync.push(cat.id);
+            gkSyncFingerprintRef.current.set(cat.id, `pending:${fingerprint}`);
           }
 
           if (categoriesNeedingSync.length > 0) {
             runPopulateInBackground(async () => {
               for (const cId of categoriesNeedingSync) {
-                try { await populateTeamPlacementMatches(tournament.id, cId); }
-                catch (err) { console.error('[FETCH-GK] populateTeamPlacementMatches error:', err); }
+                try {
+                  await populateTeamPlacementMatches(tournament.id, cId);
+                  const pending = gkSyncFingerprintRef.current.get(cId);
+                  if (pending?.startsWith('pending:')) {
+                    gkSyncFingerprintRef.current.set(cId, pending.slice('pending:'.length));
+                  }
+                } catch (err) {
+                  console.error('[FETCH-GK] populateTeamPlacementMatches error:', err);
+                  gkSyncFingerprintRef.current.delete(cId);
+                }
               }
             });
           }
