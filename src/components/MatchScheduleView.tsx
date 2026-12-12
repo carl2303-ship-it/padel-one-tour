@@ -1234,7 +1234,7 @@ export default function MatchScheduleView({
         tabIndex={0}
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') onMatchClick(match.id); }}
         title={hasPlayerConflict ? 'Conflito: o mesmo jogador está em campos diferentes ao mesmo tempo' : undefined}
-        className={`h-full w-full p-2 rounded-md border-l-4 cursor-grab active:cursor-grabbing transition text-[11px] leading-tight ${isCompleted ? 'opacity-70' : ''} ${beingDragged ? 'opacity-40 ring-2 ring-blue-500 scale-95' : ''} ${hasPlayerConflict ? 'ring-2 ring-red-600 border border-red-600 shadow-[0_0_0_1px_rgba(220,38,38,0.35)]' : 'hover:ring-2 hover:ring-blue-400'}`}
+        className={`h-full w-full p-2 rounded-md border-l-4 cursor-grab active:cursor-grabbing transition text-[11px] leading-tight ${beingDragged ? 'opacity-40 ring-2 ring-blue-500 scale-95' : ''} ${hasPlayerConflict ? 'ring-2 ring-red-600 border border-red-600 shadow-[0_0_0_1px_rgba(220,38,38,0.35)]' : 'hover:ring-2 hover:ring-blue-400'}`}
         style={{ borderLeftColor: hasPlayerConflict ? '#dc2626' : categoryColor, backgroundColor: bgColor }}
       >
         <div className="flex items-center justify-between gap-1 mb-1">
@@ -1258,12 +1258,14 @@ export default function MatchScheduleView({
           {!isIndividualRoundRobin && <OutdoorBadge id={match.team2_id} />}
         </p>
         {(groupLabel || isCompleted) && (
-          <div className="flex items-center gap-1 mt-1">
+          <div className={`flex items-center gap-1.5 mt-1.5 ${isCompleted ? 'justify-between' : ''}`}>
             {groupLabel && (
-              <span className="px-1 py-0.5 rounded bg-blue-100 text-blue-800 font-semibold text-[10px]">{groupLabel}</span>
+              <span className="px-1 py-0.5 rounded bg-blue-100 text-blue-800 font-semibold text-[10px] shrink-0">{groupLabel}</span>
             )}
             {isCompleted && (
-              <span className="px-1 py-0.5 rounded bg-green-100 text-green-800 font-semibold text-[10px]">{getMatchScore(match)}</span>
+              <span className="ml-auto px-1.5 py-0.5 rounded bg-green-100 text-green-900 text-base sm:text-lg font-black leading-none tracking-tight tabular-nums whitespace-nowrap">
+                {getMatchScore(match)}
+              </span>
             )}
           </div>
         )}
