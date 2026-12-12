@@ -2592,11 +2592,22 @@ async function populateTeamPlacementForCategory(
   const applyKnockoutPairs = async (matches: typeof ko, pairs: Array<[Stats, Stats]>, label: string) => {
     for (let i = 0; i < matches.length && i < pairs.length; i++) {
       const m = matches[i];
-      // Reescrever slots sem resultado (corrige quadro antigo ou ordem errada).
+      // Only FILL empty/partial slots. Never reshuffle a match that already has
+      // both teams (live manual pairings must not be overwritten on refresh).
       if (hasRealScores(m)) continue;
+      if (m.team1_id && m.team2_id) continue;
       const [a, b] = pairs[i];
       if (!a || !b) continue;
-      if (m.team1_id === a.id && m.team2_id === b.id) continue;
+      if (m.team1_id && !m.team2_id) {
+        const other = a.id === m.team1_id ? b.id : a.id;
+        await supabase.from('matches').update({ team2_id: other }).eq('id', m.id);
+        continue;
+      }
+      if (!m.team1_id && m.team2_id) {
+        const other = a.id === m.team2_id ? b.id : a.id;
+        await supabase.from('matches').update({ team1_id: other }).eq('id', m.id);
+        continue;
+      }
       await supabase.from('matches').update({ team1_id: a.id, team2_id: b.id }).eq('id', m.id);
     }
   };
