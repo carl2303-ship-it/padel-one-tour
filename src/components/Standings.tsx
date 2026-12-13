@@ -4,6 +4,7 @@ import { Trophy, Award, Medal } from 'lucide-react';
 import { useI18n } from '../lib/i18nContext';
 import { sortTeamsByTiebreaker, MatchData, TeamStats } from '../lib/groups';
 import { computeSwissStandings, isSwissRound } from '../lib/swissTeamsScheduler';
+import { buildTeamsKnockoutPodium } from '../lib/knockoutPodium';
 
 type StandingsProps = {
   tournamentId: string;
@@ -308,13 +309,8 @@ export default function Standings({ tournamentId, format, categoryId, roundRobin
           allPlayersForMap?.forEach(p => { if (!playerMap.has(p.id)) playerMap.set(p.id, p.name); });
         }
 
-        // ═══════════════════════════════════════════════════════════════
-        // CLASSIFICAÇÃO FINAL — LÓGICA SIMPLES E CLARA
-        // 1°, 2° = Vencedores da Final
-        // 3°, 4° = Vencidos da Final  
-        // 5°, 6° = Vencedores da Pequena Final (3°/4° lugar)
-        // 7°, 8° = Vencidos da Pequena Final
-        // ═══════════════════════════════════════════════════════════════
+        // Pódio KO individual: só final (+ pequena final se existir).
+        // Não preencher restantes com stats de grupos (falso ranking americano).
         const individualRankings: IndividualFinalRanking[] = [];
         
         const sortByGroupStats = (playerIds: string[]): string[] => {
@@ -340,89 +336,43 @@ export default function Standings({ tournamentId, format, categoryId, roundRobin
           };
         };
 
-        // Encontrar matches completados
         const finalMatch = knockoutMatches.find(m => 
           (m.round === 'final' || m.round === 'mixed_final') && m.status === 'completed'
         );
         const thirdPlaceMatch = knockoutMatches.find(m => 
           (m.round === '3rd_place' || m.round === 'mixed_3rd_place') && m.status === 'completed'
         );
-        const consolationMatch = knockoutMatches.find(m => 
-          m.round === 'consolation' && m.status === 'completed'
-        );
-
 
         const rankedPlayerIds = new Set<string>();
         let nextPos = 1;
 
-        // Helper to add players to ranking
-        const addToRanking = (playerIds: string[], status: 'confirmed' | 'pending' = 'confirmed') => {
+        const addToRanking = (playerIds: string[]) => {
           sortByGroupStats(playerIds.filter((id: string) => !rankedPlayerIds.has(id)))
             .forEach((pid: string) => {
               individualRankings.push({
                 position: nextPos++,
                 player: { id: pid, name: playerMap.get(pid) || pid },
                 groupStats: globalPlayerStats.get(pid) || { wins: 0, gamesWon: 0, gamesLost: 0 },
-                status
+                status: 'confirmed'
               });
               rankedPlayerIds.add(pid);
             });
         };
 
-        // 1°, 2° — VENCEDORES DA FINAL
         if (finalMatch) {
           const { winners, losers } = getMatchWinnerLoser(finalMatch);
           addToRanking(winners);
-
-          // 3°, 4° — VENCIDOS DA FINAL (vice-campeões)
           addToRanking(losers);
         }
 
-        // 5°, 6°, 7°, 8° — JOGO DE 3°/4° LUGAR (semi-finalistas)
         if (thirdPlaceMatch) {
           const { winners, losers } = getMatchWinnerLoser(thirdPlaceMatch);
           addToRanking(winners);
           addToRanking(losers);
         }
 
-        // 9°, 10°, 11°, 12° — CONSOLAÇÃO (perdedores dos quartos)
-        if (consolationMatch) {
-          const { winners, losers } = getMatchWinnerLoser(consolationMatch);
-          addToRanking(winners);
-          addToRanking(losers);
-        }
-
-        // Outros jogos de classificação (5th_place, 7th_place, etc.)
-        const otherPlacementRounds = ['consolation'];
-        for (const roundName of otherPlacementRounds) {
-          const placementMatch = knockoutMatches.find(m => m.round === roundName && m.status === 'completed');
-          if (placementMatch) {
-            const { winners, losers } = getMatchWinnerLoser(placementMatch);
-            addToRanking(winners);
-            addToRanking(losers);
-          }
-        }
-
-        // Restantes (se houver jogadores não classificados pelo knockout)
-        const remaining = Array.from(globalPlayerStats.keys()).filter(id => !rankedPlayerIds.has(id));
-        if (remaining.length > 0) {
-          addToRanking(remaining, 'pending');
-        }
-
         individualRankings.sort((a, b) => a.position - b.position);
-
-        // Guardar posições corretas na base de dados
-        if (individualRankings.length > 0) {
-          const updatePromises = individualRankings
-            .filter(r => r.status === 'confirmed')
-            .map(ranking =>
-              supabase
-                .from('players')
-                .update({ final_position: ranking.position })
-                .eq('id', ranking.player.id)
-            );
-          await Promise.all(updatePromises);
-        }
+        // final_position na DB: MatchModal / calculateIndividualFinalPositions — não na vista.
 
         setIndividualFinalRankings(individualRankings);
         setKnockoutRankings([]);
@@ -601,64 +551,37 @@ export default function Standings({ tournamentId, format, categoryId, roundRobin
           const playerMap = new Map(playersData.map(p => [p.id, p.name]));
           const finalMatch = matches.find(m => (m.round === 'final' || m.round === 'mixed_final') && m.status === 'completed');
           const thirdPlaceMatch = matches.find(m => (m.round === '3rd_place' || m.round === 'mixed_3rd_place') && m.status === 'completed');
-          const consolationMatch = matches.find(m => m.round === 'consolation' && m.status === 'completed');
-
 
           const individualRankings: IndividualFinalRanking[] = [];
           const rankedIds = new Set<string>();
           let mixedNextPos = 1;
 
-          // Helper to add players to ranking
-          const addToMixedRanking = (playerIds: string[], status: 'confirmed' | 'pending' = 'confirmed') => {
+          const addToMixedRanking = (playerIds: string[]) => {
             sortByGroupStats(playerIds.filter((id: string) => !rankedIds.has(id)))
               .forEach((pid: string) => {
                 individualRankings.push({
                   position: mixedNextPos++,
                   player: { id: pid, name: playerMap.get(pid) || pid },
                   groupStats: globalPlayerStats.get(pid) || { wins: 0, gamesWon: 0, gamesLost: 0 },
-                  status
+                  status: 'confirmed'
                 });
                 rankedIds.add(pid);
               });
           };
 
-          // 1°, 2° — Vencedores da Final + 3°, 4° — Vencidos da Final
           if (finalMatch) {
             const { winners, losers } = getMatchWL(finalMatch);
             addToMixedRanking(winners);
             addToMixedRanking(losers);
           }
 
-          // 5°, 6°, 7°, 8° — Jogo de 3°/4° lugar
           if (thirdPlaceMatch) {
             const { winners, losers } = getMatchWL(thirdPlaceMatch);
             addToMixedRanking(winners);
             addToMixedRanking(losers);
           }
 
-          // 9°, 10°, 11°, 12° — Consolação
-          if (consolationMatch) {
-            const { winners, losers } = getMatchWL(consolationMatch);
-            addToMixedRanking(winners);
-            addToMixedRanking(losers);
-          }
-
-          // Restantes
-          const remaining = Array.from(globalPlayerStats.keys()).filter(id => !rankedIds.has(id));
-          if (remaining.length > 0) {
-            addToMixedRanking(remaining, 'pending');
-          }
-
           individualRankings.sort((a, b) => a.position - b.position);
-          
-          // Guardar final_position na base de dados para que o histórico do jogador mostre a classificação correta
-          const updatePromises = individualRankings.map(ranking => 
-            supabase
-              .from('players')
-              .update({ final_position: ranking.position })
-              .eq('id', ranking.player.id)
-          );
-          await Promise.all(updatePromises);
           
           setIndividualFinalRankings(individualRankings);
           setKnockoutRankings([]);
@@ -867,83 +790,7 @@ export default function Standings({ tournamentId, format, categoryId, roundRobin
             });
           }
 
-          const placementRounds = ['consolation'];
-          for (const roundName of placementRounds) {
-            const placementMatch = knockoutMatches.find(m => m.round === roundName);
-            if (placementMatch && placementMatch.status === 'completed') {
-              const t1G = (placementMatch.team1_score_set1 || 0) + (placementMatch.team1_score_set2 || 0) + (placementMatch.team1_score_set3 || 0);
-              const t2G = (placementMatch.team2_score_set1 || 0) + (placementMatch.team2_score_set2 || 0) + (placementMatch.team2_score_set3 || 0);
-              const t1W = t1G > t2G;
-              const wIds = t1W
-                ? [(placementMatch as any).player1_individual_id, (placementMatch as any).player2_individual_id].filter(Boolean)
-                : [(placementMatch as any).player3_individual_id, (placementMatch as any).player4_individual_id].filter(Boolean);
-              const lIds = t1W
-                ? [(placementMatch as any).player3_individual_id, (placementMatch as any).player4_individual_id].filter(Boolean)
-                : [(placementMatch as any).player1_individual_id, (placementMatch as any).player2_individual_id].filter(Boolean);
-
-              let nPos = individualRankings.length + 1;
-              const wStats = wIds.filter(id => !rankedPlayerIds.has(id)).map(id => ({
-                id, name: playersData.find(p => p.id === id)?.name || '',
-                stats: globalPlayerStats.get(id) || { wins: 0, gamesWon: 0, gamesLost: 0 }
-              }));
-              sortPlayers(wStats).forEach(player => {
-                const pd = playersData.find(p => p.id === player.id);
-                if (pd) {
-                  individualRankings.push({ position: nPos++, player: { id: pd.id, name: pd.name }, groupStats: player.stats, status: 'confirmed' });
-                  rankedPlayerIds.add(player.id);
-                }
-              });
-              const lStats = lIds.filter(id => !rankedPlayerIds.has(id)).map(id => ({
-                id, name: playersData.find(p => p.id === id)?.name || '',
-                stats: globalPlayerStats.get(id) || { wins: 0, gamesWon: 0, gamesLost: 0 }
-              }));
-              sortPlayers(lStats).forEach(player => {
-                const pd = playersData.find(p => p.id === player.id);
-                if (pd) {
-                  individualRankings.push({ position: nPos++, player: { id: pd.id, name: pd.name }, groupStats: player.stats, status: 'confirmed' });
-                  rankedPlayerIds.add(player.id);
-                }
-              });
-            }
-          }
-        }
-
-        // Add remaining players based on group performance with tiebreakers
-        const remainingPlayers = playersData
-          .filter(player => !rankedPlayerIds.has(player.id))
-          .map(player => ({
-            id: player.id,
-            name: player.name,
-            stats: globalPlayerStats.get(player.id) || { wins: 0, gamesWon: 0, gamesLost: 0 }
-          }));
-
-        const sortedRemaining = sortPlayers(remainingPlayers);
-        let nextPosition = individualRankings.length + 1;
-
-        sortedRemaining.forEach((player) => {
-          const playerData = playersData.find(p => p.id === player.id);
-          if (playerData) {
-            individualRankings.push({
-              position: nextPosition++,
-              player: { id: playerData.id, name: playerData.name },
-              groupStats: player.stats,
-              status: 'confirmed'
-            });
-          }
-        });
-
-
-        // Guardar posições corretas na base de dados
-        if (individualRankings.length > 0) {
-          const updatePromises = individualRankings
-            .filter(r => r.status === 'confirmed')
-            .map(ranking =>
-              supabase
-                .from('players')
-                .update({ final_position: ranking.position })
-                .eq('id', ranking.player.id)
-            );
-          await Promise.all(updatePromises);
+          // Consolação / restantes: não entram no pódio da vista Classificação.
         }
 
         setIndividualFinalRankings(individualRankings);
@@ -1673,114 +1520,22 @@ export default function Standings({ tournamentId, format, categoryId, roundRobin
 
       setGroupedTeams(grouped);
 
-      // ═══════════════════════════════════════════════════════════════
-      // CLASSIFICAÇÃO FINAL — derivar posições dos resultados knockout
-      // ═══════════════════════════════════════════════════════════════
+      // Classificação final em KO: só pódio (final + pequena final se existir).
+      // Não agregar QF/SF/consolação nem stats estilo todos-contra-todos.
       const allTeamsArr = teamsData as unknown as TeamWithPlayers[];
-      const getWL = (match: any): { winnerId: string | null; loserId: string | null } => {
-        const t1g = (match.team1_score_set1 || 0) + (match.team1_score_set2 || 0) + (match.team1_score_set3 || 0);
-        const t2g = (match.team2_score_set1 || 0) + (match.team2_score_set2 || 0) + (match.team2_score_set3 || 0);
-        if (t1g > t2g) return { winnerId: match.team1_id, loserId: match.team2_id };
-        if (t2g > t1g) return { winnerId: match.team2_id, loserId: match.team1_id };
-        return { winnerId: match.winner_id || match.team1_id, loserId: match.winner_id === match.team2_id ? match.team1_id : match.team2_id };
-      };
-
-      const koRounds = ['final', 'semi_final', 'semifinal', 'quarter_final', 'quarterfinal',
-        '3rd_place', '5th_semi', '5th_place', '7th_place', 'round_of_16', 'round_of_32', 'consolation'];
-      const koMatches = matches?.filter(m => m.round && koRounds.includes(m.round)) || [];
-      const completedKO = koMatches.filter(m => m.status === 'completed' && m.team1_id && m.team2_id);
-
-      const finalMatch = completedKO.find(m => m.round === 'final');
-      const thirdPlaceMatch = completedKO.find(m => m.round === '3rd_place');
-      const fifthPlaceMatch = completedKO.find(m => m.round === '5th_place');
-      const seventhPlaceMatch = completedKO.find(m => m.round === '7th_place');
-      const semis = completedKO.filter(m => m.round === 'semi_final' || m.round === 'semifinal');
-      const fifthSemis = completedKO.filter(m => m.round === '5th_semi');
-      const quarters = completedKO.filter(m => m.round === 'quarter_final' || m.round === 'quarterfinal');
-
-      const classification: {position: number; label: string; team: TeamWithPlayers}[] = [];
-      const placed = new Set<string>();
-
-      const addPos = (pos: number, label: string, teamId: string | null) => {
-        if (!teamId || placed.has(teamId)) return;
-        const team = allTeamsArr.find(t => t.id === teamId);
-        if (!team) return;
-        const stats = calculateTeamStats(team);
-        classification.push({ position: pos, label, team: { ...team, ...stats } });
-        placed.add(teamId);
-      };
-
-      if (finalMatch) {
-        const { winnerId, loserId } = getWL(finalMatch);
-        addPos(1, '1º - Campeão', winnerId);
-        addPos(2, '2º - Finalista', loserId);
-      }
-      if (thirdPlaceMatch) {
-        const { winnerId, loserId } = getWL(thirdPlaceMatch);
-        addPos(3, '3º Lugar', winnerId);
-        addPos(4, '4º Lugar', loserId);
-      } else if (!thirdPlaceMatch && semis.length > 0 && !finalMatch) {
-        semis.forEach(m => {
-          const { loserId } = getWL(m);
-          addPos(classification.length + 1, `${classification.length + 1}º Lugar`, loserId);
+      const podium = buildTeamsKnockoutPodium(matches || []);
+      const classification: { position: number; label: string; team: TeamWithPlayers }[] = [];
+      for (const entry of podium) {
+        const team = allTeamsArr.find((t) => t.id === entry.teamId);
+        if (!team) continue;
+        classification.push({
+          position: entry.position,
+          label: entry.label,
+          team: { ...team, wins: 0, losses: 0, draws: 0, matchesPlayed: 0, setsWon: 0, setsLost: 0, gamesWon: 0, gamesLost: 0 },
         });
       }
-      if (fifthPlaceMatch) {
-        const { winnerId, loserId } = getWL(fifthPlaceMatch);
-        addPos(5, '5º Lugar', winnerId);
-        addPos(6, '6º Lugar', loserId);
-      } else if (fifthSemis.length > 0) {
-        fifthSemis.forEach(m => {
-          const { loserId } = getWL(m);
-          if (!placed.has(loserId || '')) addPos(classification.length + 1, `${classification.length + 1}º Lugar`, loserId);
-        });
-      }
-      if (seventhPlaceMatch) {
-        const { winnerId, loserId } = getWL(seventhPlaceMatch);
-        addPos(7, '7º Lugar', winnerId);
-        addPos(8, '8º Lugar', loserId);
-      }
-
-      // If no finals yet but semis lost → place them as 3rd/4th
-      if (!finalMatch && semis.length === 2 && !thirdPlaceMatch) {
-        semis.forEach(m => {
-          const { loserId } = getWL(m);
-          addPos(classification.length + 1, `${classification.length + 1}º Lugar`, loserId);
-        });
-      }
-
-      // QF losers not yet placed
-      quarters.forEach(m => {
-        const { loserId } = getWL(m);
-        if (!placed.has(loserId || '')) {
-          addPos(classification.length + 1, `${classification.length + 1}º Lugar`, loserId);
-        }
-      });
-
-      classification.sort((a, b) => a.position - b.position);
       setTeamFinalClassification(classification);
-
-      const knockoutTeams = allTeamsArr
-        .filter(team => team.knockout_round)
-        .map(team => {
-          const stats = calculateTeamStats(team);
-          return { ...team, ...stats };
-        });
-
-      knockoutTeams.sort((a, b) => {
-        if (b.wins !== a.wins) return b.wins - a.wins;
-        const ptsA = a.wins * 2 + a.draws;
-        const ptsB = b.wins * 2 + b.draws;
-        if (ptsB !== ptsA) return ptsB - ptsA;
-        const aSetDiff = a.setsWon - a.setsLost;
-        const bSetDiff = b.setsWon - b.setsLost;
-        if (bSetDiff !== aSetDiff) return bSetDiff - aSetDiff;
-        const aGameDiff = a.gamesWon - a.gamesLost;
-        const bGameDiff = b.gamesWon - b.gamesLost;
-        return bGameDiff - aGameDiff;
-      });
-
-      setTeams(knockoutTeams);
+      setTeams([]);
     } else {
       const teamsWithStats = (teamsData as unknown as TeamWithPlayers[]).map((team) => {
         const stats = calculateTeamStats(team);
@@ -1970,10 +1725,10 @@ export default function Standings({ tournamentId, format, categoryId, roundRobin
             <div className="px-6 py-4 bg-gradient-to-r from-yellow-500 to-yellow-600">
               <h2 className="text-2xl font-bold text-white flex items-center gap-2">
                 <Trophy className="w-6 h-6" />
-                Classificacao Individual Final
+                Vencedores e Finalistas
               </h2>
               <p className="text-yellow-100 text-sm mt-1">
-                Ordenado por desempenho na fase de grupos
+                Resultado das fases finais (final e pequena final, se houver)
               </p>
             </div>
             <div className="p-6">
@@ -2512,51 +2267,43 @@ export default function Standings({ tournamentId, format, categoryId, roundRobin
             <div className="px-4 py-3 bg-gradient-to-r from-yellow-500 to-yellow-600">
               <h2 className="text-lg font-bold text-white flex items-center gap-2">
                 <Trophy className="w-5 h-5" />
-                Classificação Final
+                Vencedores e Finalistas
               </h2>
+              <p className="text-yellow-100 text-sm mt-0.5">
+                Resultado das fases finais (não é ranking todos-contra-todos)
+              </p>
             </div>
 
-            <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="bg-gray-50 border-b border-gray-200">
-                <tr>
-                  <th className="pl-3 pr-1 py-2 text-left text-xs font-medium text-gray-500 w-10">#</th>
-                  <th className="px-2 py-2 text-left text-xs font-medium text-gray-500">Equipa</th>
-                  <th className="px-1 py-2 text-center text-xs font-medium text-gray-500 w-7">V</th>
-                  <th className="px-1 py-2 text-center text-xs font-medium text-gray-500 w-7">E</th>
-                  <th className="px-1 py-2 text-center text-xs font-medium text-gray-500 w-7">D</th>
-                  <th className="px-1 py-2 text-center text-xs font-medium text-gray-500 w-9">JG</th>
-                  <th className="px-1 py-2 text-center text-xs font-medium text-gray-500 w-9">JP</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {teamFinalClassification.map((entry) => {
-                  const { position, label, team } = entry;
-                  return (
-                    <tr key={team.id} className={position <= 3 ? 'bg-yellow-50/40' : ''}>
-                      <td className="pl-3 pr-1 py-2">
-                        <div className="flex items-center gap-1">
-                          {getMedalIcon(position)}
-                          <span className="font-bold text-gray-700">{position}</span>
-                        </div>
-                      </td>
-                      <td className="px-2 py-2">
-                        <div className="font-medium text-gray-900 leading-tight">{team.name}</div>
-                        <div className="text-xs text-gray-500 leading-tight">
-                          {team.player1?.name} / {team.player2?.name}
-                          <span className="ml-2 text-yellow-600 font-medium">{label}</span>
-                        </div>
-                      </td>
-                      <td className="px-1 py-2 text-center font-semibold text-green-600">{team.wins}</td>
-                      <td className="px-1 py-2 text-center text-yellow-600">{team.draws || 0}</td>
-                      <td className="px-1 py-2 text-center text-red-500">{team.losses}</td>
-                      <td className="px-1 py-2 text-center text-xs text-gray-700">{team.gamesWon}</td>
-                      <td className="px-1 py-2 text-center text-xs text-gray-700">{team.gamesLost}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+            <div className="divide-y divide-gray-100">
+              {teamFinalClassification.map((entry) => {
+                const { position, label, team } = entry;
+                return (
+                  <div
+                    key={team.id}
+                    className={`flex items-center gap-3 px-4 py-3 ${
+                      position === 1
+                        ? 'bg-yellow-50/60'
+                        : position === 2
+                        ? 'bg-gray-50'
+                        : position <= 4
+                        ? 'bg-amber-50/40'
+                        : ''
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-[3.5rem]">
+                      {getMedalIcon(position)}
+                      <span className="font-bold text-gray-800">{position}º</span>
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="font-medium text-gray-900 leading-tight">{team.name}</div>
+                      <div className="text-xs text-gray-500 leading-tight">
+                        {team.player1?.name} / {team.player2?.name}
+                      </div>
+                    </div>
+                    <span className="text-sm font-medium text-yellow-700 whitespace-nowrap">{label}</span>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}

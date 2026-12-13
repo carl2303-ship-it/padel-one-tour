@@ -3,6 +3,7 @@ import autoTable from 'jspdf-autotable';
 import { supabase, Tournament, Player, Match, TournamentCategory, Team } from './supabase';
 import { sortTeamsByTiebreaker } from './groups';
 import type { TeamStats, MatchData } from './groups';
+import { buildTeamsKnockoutPodium } from './knockoutPodium';
 
 interface LeagueStanding {
   id: string;
@@ -1987,105 +1988,47 @@ async function exportTeamsTournament(
       yPos += 10;
     }
 
-    // ── CLASSIFICAÇÃO FINAL derivada dos resultados knockout ──
-    const getWL = (match: MatchWithTeams) => {
-      const t1g = (match.team1_score_set1 || 0) + (match.team1_score_set2 || 0) + (match.team1_score_set3 || 0);
-      const t2g = (match.team2_score_set1 || 0) + (match.team2_score_set2 || 0) + (match.team2_score_set3 || 0);
-      if (t1g > t2g) return { winnerId: match.team1_id, loserId: match.team2_id };
-      if (t2g > t1g) return { winnerId: match.team2_id, loserId: match.team1_id };
-      return { winnerId: match.winner_id || match.team1_id, loserId: match.winner_id === match.team2_id ? match.team1_id : match.team2_id };
-    };
-
-    const completedKO = catKnockout.filter(m => m.status === 'completed' && m.team1_id && m.team2_id);
-    const finalMatch = completedKO.find(m => m.round === 'final');
-    const thirdPlaceM = completedKO.find(m => m.round === '3rd_place');
-    const fifthPlaceM = completedKO.find(m => m.round === '5th_place');
-    const seventhPlaceM = completedKO.find(m => m.round === '7th_place');
-
-    type FinalPos = { position: number; teamId: string | null; label: string };
-    const finalPositions: FinalPos[] = [];
-    const placed = new Set<string>();
-    const addP = (pos: number, label: string, tid: string | null) => {
-      if (!tid || placed.has(tid)) return;
-      finalPositions.push({ position: pos, teamId: tid, label });
-      placed.add(tid);
-    };
-
-    if (finalMatch) {
-      const { winnerId, loserId } = getWL(finalMatch);
-      addP(1, '1o - Campeao', winnerId);
-      addP(2, '2o - Finalista', loserId);
-    }
-    if (thirdPlaceM) {
-      const { winnerId, loserId } = getWL(thirdPlaceM);
-      addP(3, '3o Lugar', winnerId);
-      addP(4, '4o Lugar', loserId);
-    }
-    if (fifthPlaceM) {
-      const { winnerId, loserId } = getWL(fifthPlaceM);
-      addP(5, '5o Lugar', winnerId);
-      addP(6, '6o Lugar', loserId);
-    }
-    if (seventhPlaceM) {
-      const { winnerId, loserId } = getWL(seventhPlaceM);
-      addP(7, '7o Lugar', winnerId);
-      addP(8, '8o Lugar', loserId);
-    }
-    // QF losers not yet placed
-    completedKO.filter(m => m.round === 'quarter_final' || m.round === 'quarterfinal').forEach(m => {
-      const { loserId } = getWL(m);
-      if (loserId && !placed.has(loserId)) addP(finalPositions.length + 1, `${finalPositions.length + 1}o Lugar`, loserId);
-    });
-
-    finalPositions.sort((a, b) => a.position - b.position);
+    // Pódio KO: só final + pequena final (sem QF/consolação nem tabela V/E/D agregada)
+    const podium = buildTeamsKnockoutPodium(catKnockout);
+    const finalPositions = podium.map((p) => ({
+      position: p.position,
+      teamId: p.teamId as string | null,
+      label: p.label.replace('º', 'o').replace('Campeão', 'Campeao'),
+    }));
 
     if (finalPositions.length > 0) {
       if (yPos > 220) { doc.addPage(); yPos = 20; }
       doc.setFontSize(14);
       doc.setFont('helvetica', 'bold');
       doc.setTextColor(139, 92, 246);
-      doc.text('Classificacao Final', 14, yPos);
+      doc.text('Vencedores e Finalistas', 14, yPos);
       doc.setTextColor(0, 0, 0);
       yPos += 8;
 
-      const allCompletedMatches = [...catGroupMatches, ...catKnockout];
       const finalData = finalPositions.map(fp => {
         const team = catTeams.find(t => t.id === fp.teamId);
-        if (!team) return [fp.label, '-', '-', '0', '0', '0', '0', '0', '+0'];
-        let wins = 0, draws = 0, losses = 0, gw = 0, gl = 0, mp = 0;
-        allCompletedMatches.forEach(m => {
-          if (m.team1_id !== team.id && m.team2_id !== team.id) return;
-          const isT1 = m.team1_id === team.id;
-          const t1 = (m.team1_score_set1 || 0) + (m.team1_score_set2 || 0) + (m.team1_score_set3 || 0);
-          const t2 = (m.team2_score_set1 || 0) + (m.team2_score_set2 || 0) + (m.team2_score_set3 || 0);
-          mp++;
-          if (isT1) { gw += t1; gl += t2; if (t1 === t2) draws++; else if (t1 > t2) wins++; else losses++; }
-          else { gw += t2; gl += t1; if (t1 === t2) draws++; else if (t2 > t1) wins++; else losses++; }
-        });
-        const diff = gw - gl;
-        return [fp.label, team.name, getTeamPlayerNames(team), mp.toString(), wins.toString(), draws.toString(), losses.toString(), gw.toString(), gl.toString(), (diff >= 0 ? '+' : '') + diff.toString()];
+        if (!team) return [String(fp.position), fp.label, '-', '-'];
+        return [String(fp.position), fp.label, team.name, getTeamPlayerNames(team)];
       });
 
       autoTable(doc, {
         startY: yPos,
-        head: [['Pos.', 'Equipa', 'Jogadores', 'J', 'V', 'E', 'D', 'JG', 'JP', 'Dif']],
+        head: [['#', 'Resultado', 'Equipa', 'Jogadores']],
         body: finalData,
         theme: 'striped',
         headStyles: { fillColor: [139, 92, 246], fontSize: 8 },
-        bodyStyles: { fontSize: 7 },
+        bodyStyles: { fontSize: 8 },
         columnStyles: {
-          0: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
-          1: { cellWidth: 22 }, 2: { cellWidth: 36, fontSize: 6 },
-          3: { cellWidth: 8, halign: 'center' }, 4: { cellWidth: 8, halign: 'center' },
-          5: { cellWidth: 8, halign: 'center' }, 6: { cellWidth: 8, halign: 'center' },
-          7: { cellWidth: 10, halign: 'center' }, 8: { cellWidth: 10, halign: 'center' },
-          9: { cellWidth: 12, halign: 'center' }
+          0: { cellWidth: 12, halign: 'center', fontStyle: 'bold' },
+          1: { cellWidth: 32 },
+          2: { cellWidth: 40 },
+          3: { cellWidth: 70, fontSize: 7 },
         },
         margin: { left: 14, right: 14 }
       });
       yPos = (doc as any).lastAutoTable.finalY + 12;
 
-      // Write final_position to teams table for league standings integration
+      // Só pódio (1–4) — não gravar posições inventadas de QF
       for (const fp of finalPositions) {
         if (fp.teamId) {
           await supabase.from('teams').update({ final_position: fp.position }).eq('id', fp.teamId);
