@@ -17,6 +17,7 @@
 
 import { supabase } from './supabase'
 import { reverseRatingForSource } from './levelHistory'
+import { getTeamMatchWinnerLoser } from './knockoutPodium'
 
 // ============================================
 // Types
@@ -793,8 +794,124 @@ const TIER_PLACEMENT_POINTS: Record<'master' | 'regular' | 'social', { first: nu
   social: { first: 250, second: 150 },
 }
 
+type CategoryPodiumIds = {
+  categoryId: string | null
+  championPlayerIds: string[]
+  finalistPlayerIds: string[]
+}
+
+/**
+ * Resolve campeão/finalista **por categoria** (torneios multi-cat).
+ * Ordem: final_position 1/2 na cat → final completed → 2 melhores posições na cat (RR) → players individuais.
+ */
+export async function resolvePodiumPlayerIdsByCategory(
+  tournamentId: string,
+  categoryId?: string | null,
+): Promise<CategoryPodiumIds[]> {
+  let categoryIds: Array<string | null> = []
+  if (categoryId) {
+    categoryIds = [categoryId]
+  } else {
+    const { data: cats } = await supabase
+      .from('tournament_categories')
+      .select('id')
+      .eq('tournament_id', tournamentId)
+    categoryIds = (cats || []).map((c: { id: string }) => c.id as string)
+    if (categoryIds.length === 0) categoryIds = [null]
+  }
+
+  const results: CategoryPodiumIds[] = []
+
+  for (const catId of categoryIds) {
+    let championPlayerIds: string[] = []
+    let finalistPlayerIds: string[] = []
+
+    let teamsQuery = supabase
+      .from('teams')
+      .select('id, player1_id, player2_id, final_position, category_id')
+      .eq('tournament_id', tournamentId)
+    if (catId) teamsQuery = teamsQuery.eq('category_id', catId)
+    else teamsQuery = teamsQuery.is('category_id', null)
+    const { data: teams } = await teamsQuery
+
+    const teamRows = teams || []
+    for (const t of teamRows) {
+      const ids = [t.player1_id, t.player2_id].filter(Boolean) as string[]
+      if (t.final_position === 1) championPlayerIds.push(...ids)
+      else if (t.final_position === 2) finalistPlayerIds.push(...ids)
+    }
+
+    if (championPlayerIds.length === 0 && finalistPlayerIds.length === 0) {
+      let finalQuery = supabase
+        .from('matches')
+        .select(
+          'id, round, status, team1_id, team2_id, winner_id, team1_score_set1, team2_score_set1, team1_score_set2, team2_score_set2, team1_score_set3, team2_score_set3',
+        )
+        .eq('tournament_id', tournamentId)
+        .eq('status', 'completed')
+        .in('round', ['final', 'mixed_final', 'crossed_r3_final'])
+      if (catId) finalQuery = finalQuery.eq('category_id', catId)
+      else finalQuery = finalQuery.is('category_id', null)
+      const { data: finals } = await finalQuery
+
+      const finalMatch = (finals || []).find((m: any) => m.team1_id && m.team2_id)
+      if (finalMatch) {
+        const { winnerId, loserId } = getTeamMatchWinnerLoser(finalMatch)
+        const winner = teamRows.find((t) => t.id === winnerId)
+        const loser = teamRows.find((t) => t.id === loserId)
+        if (winner) championPlayerIds.push(...([winner.player1_id, winner.player2_id].filter(Boolean) as string[]))
+        if (loser) finalistPlayerIds.push(...([loser.player1_id, loser.player2_id].filter(Boolean) as string[]))
+      }
+    }
+
+    if (championPlayerIds.length === 0 && finalistPlayerIds.length === 0 && teamRows.length > 0) {
+      const ranked = [...teamRows]
+        .filter((t) => t.final_position != null)
+        .sort((a, b) => Number(a.final_position) - Number(b.final_position))
+      if (ranked[0]) {
+        championPlayerIds.push(...([ranked[0].player1_id, ranked[0].player2_id].filter(Boolean) as string[]))
+      }
+      if (ranked[1]) {
+        finalistPlayerIds.push(...([ranked[1].player1_id, ranked[1].player2_id].filter(Boolean) as string[]))
+      }
+    }
+
+    if (championPlayerIds.length === 0 && finalistPlayerIds.length === 0) {
+      let playersQuery = supabase
+        .from('players')
+        .select('id, final_position, category_id')
+        .eq('tournament_id', tournamentId)
+      if (catId) playersQuery = playersQuery.eq('category_id', catId)
+      else playersQuery = playersQuery.is('category_id', null)
+      const { data: players } = await playersQuery
+      const playerRows = players || []
+      for (const p of playerRows) {
+        if (p.final_position === 1) championPlayerIds.push(p.id)
+        else if (p.final_position === 2) finalistPlayerIds.push(p.id)
+      }
+      if (championPlayerIds.length === 0 && finalistPlayerIds.length === 0) {
+        const ranked = [...playerRows]
+          .filter((p) => p.final_position != null)
+          .sort((a, b) => Number(a.final_position) - Number(b.final_position))
+        if (ranked[0]) championPlayerIds.push(ranked[0].id)
+        if (ranked[1]) finalistPlayerIds.push(ranked[1].id)
+      }
+    }
+
+    championPlayerIds = [...new Set(championPlayerIds)]
+    finalistPlayerIds = [...new Set(finalistPlayerIds)].filter((id) => !championPlayerIds.includes(id))
+
+    if (championPlayerIds.length > 0 || finalistPlayerIds.length > 0) {
+      results.push({ categoryId: catId, championPlayerIds, finalistPlayerIds })
+    }
+  }
+
+  return results
+}
+
 /**
  * Applies fixed podium ELO bonuses: champion +0.10 / finalist +0.05.
+ * Multi-category: resolves podium **per category** (not global final_position 1/2).
  * Idempotent via player_level_history (source_id=tournamentId, delta=bonus).
  * Also writes ranking_point_transactions for 12m ranking.
  */
@@ -817,47 +934,15 @@ export async function applyTournamentPodiumBonuses(
   const organizationId = (tournament.club_id as string | null) || null
   const tier = resolveTournamentTierForPodium(tournament)
 
-  let championPlayerIds: string[] = []
-  let finalistPlayerIds: string[] = []
-
-  let teamsQuery = supabase
-    .from('teams')
-    .select('id, player1_id, player2_id, final_position, category_id')
-    .eq('tournament_id', tournamentId)
-    .in('final_position', [1, 2])
-  if (categoryId) teamsQuery = teamsQuery.eq('category_id', categoryId)
-  const { data: podiumTeams } = await teamsQuery
-
-  if (podiumTeams && podiumTeams.length > 0) {
-    for (const t of podiumTeams) {
-      const ids = [t.player1_id, t.player2_id].filter(Boolean) as string[]
-      if (t.final_position === 1) championPlayerIds.push(...ids)
-      else if (t.final_position === 2) finalistPlayerIds.push(...ids)
-    }
+  const perCategory = await resolvePodiumPlayerIdsByCategory(tournamentId, categoryId)
+  if (perCategory.length === 0) {
+    return { ...empty, message: 'Não foi possível determinar campeões/finalistas por categoria' }
   }
 
-  if (championPlayerIds.length === 0 && finalistPlayerIds.length === 0) {
-    let playersQuery = supabase
-      .from('players')
-      .select('id, final_position, category_id')
-      .eq('tournament_id', tournamentId)
-      .in('final_position', [1, 2])
-    if (categoryId) playersQuery = playersQuery.eq('category_id', categoryId)
-    const { data: podiumPlayers } = await playersQuery
-    if (podiumPlayers) {
-      for (const p of podiumPlayers) {
-        if (p.final_position === 1) championPlayerIds.push(p.id)
-        else if (p.final_position === 2) finalistPlayerIds.push(p.id)
-      }
-    }
-  }
-
-  championPlayerIds = [...new Set(championPlayerIds)]
-  finalistPlayerIds = [...new Set(finalistPlayerIds)].filter((id) => !championPlayerIds.includes(id))
-
-  if (championPlayerIds.length === 0 && finalistPlayerIds.length === 0) {
-    return { ...empty, message: 'Não foi possível determinar campeões/finalistas (final_position)' }
-  }
+  const championPlayerIds = [...new Set(perCategory.flatMap((c) => c.championPlayerIds))]
+  const finalistPlayerIds = [...new Set(perCategory.flatMap((c) => c.finalistPlayerIds))].filter(
+    (id) => !championPlayerIds.includes(id),
+  )
 
   const allPlayerIds = [...championPlayerIds, ...finalistPlayerIds]
   const { data: playersData } = await supabase
@@ -893,6 +978,7 @@ export async function applyTournamentPodiumBonuses(
 
   const champions: PodiumBonusResult['champions'] = []
   const finalists: PodiumBonusResult['finalists'] = []
+  const appliedAccountIds = new Set<string>()
 
   const applyBonus = async (
     playerId: string,
@@ -902,6 +988,7 @@ export async function applyTournamentPodiumBonuses(
   ) => {
     const acct = accountByPlayer.get(playerId)
     if (!acct) return
+    if (appliedAccountIds.has(acct.id)) return
 
     const { data: already } = await supabase
       .from('player_level_history')
@@ -910,7 +997,10 @@ export async function applyTournamentPodiumBonuses(
       .eq('source_id', tournamentId)
       .eq('delta', bonus)
       .limit(1)
-    if (already && already.length > 0) return
+    if (already && already.length > 0) {
+      appliedAccountIds.add(acct.id)
+      return
+    }
 
     const levelBefore = Number(acct.level ?? 3.0)
     // SECURITY DEFINER RPC: organizers cannot UPDATE other players' accounts via RLS
@@ -929,6 +1019,7 @@ export async function applyTournamentPodiumBonuses(
     }
     const levelAfter = Number(levelAfterRpc ?? Math.max(0.5, Math.min(7.0, levelBefore + bonus)))
     acct.level = levelAfter
+    appliedAccountIds.add(acct.id)
 
     if (organizationId && acct.user_id) {
       const points = position === 1 ? TIER_PLACEMENT_POINTS[tier].first : TIER_PLACEMENT_POINTS[tier].second
@@ -973,7 +1064,7 @@ export async function applyTournamentPodiumBonuses(
     champions,
     finalists,
     message: champions.length + finalists.length > 0
-      ? `Pódio: ${champions.length} campeão(ões) +${PODIUM_BONUS_CHAMPION}, ${finalists.length} finalista(s) +${PODIUM_BONUS_FINALIST}`
+      ? `Pódio (${perCategory.length} cat.): ${champions.length} campeão(ões) +${PODIUM_BONUS_CHAMPION}, ${finalists.length} finalista(s) +${PODIUM_BONUS_FINALIST}`
       : 'Pódio já aplicado ou sem contas',
   }
 }
