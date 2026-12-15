@@ -925,12 +925,23 @@ async function insertRankingTx(opts: {
 }): Promise<boolean> {
   const { data: existingTx } = await supabase
     .from('ranking_point_transactions')
-    .select('id')
+    .select('id, points_awarded')
     .eq('user_id', opts.userId)
     .eq('reference_id', opts.tournamentId)
     .eq('reason', opts.reason)
     .limit(1)
-  if (existingTx?.length) return false
+  if (existingTx?.length) {
+    // Reconcile points if tier rules changed (e.g. Social→Regular)
+    const row = existingTx[0] as { id: string; points_awarded: number }
+    if (Number(row.points_awarded) !== opts.points) {
+      await supabase
+        .from('ranking_point_transactions')
+        .update({ points_awarded: opts.points })
+        .eq('id', row.id)
+      return true
+    }
+    return false
+  }
 
   // Avoid double-counting if player already has a better placement reason for this tournament
   const { data: anyTx } = await supabase
@@ -972,7 +983,7 @@ export async function awardTournamentDeepPlacementPoints(
 
   const { data: tournament } = await supabase
     .from('tournaments')
-    .select('id, club_id, name, format, round_robin_type, ranking_tier')
+    .select('id, club_id, name, format, round_robin_type, ranking_tier, start_time, end_time, start_date, end_date')
     .eq('id', tournamentId)
     .maybeSingle()
   if (!tournament?.club_id) return { awarded: 0, details: ['Sem club_id / torneio'] }
@@ -1102,7 +1113,7 @@ export async function applyTournamentPodiumBonuses(
 
   const { data: tournament } = await supabase
     .from('tournaments')
-    .select('id, club_id, name, format, round_robin_type, ranking_tier')
+    .select('id, club_id, name, format, round_robin_type, ranking_tier, start_time, end_time, start_date, end_date')
     .eq('id', tournamentId)
     .maybeSingle()
 

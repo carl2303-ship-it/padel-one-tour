@@ -5,16 +5,51 @@ import {
   reasonFromFinalPosition,
   resolveKnockoutTeamPlacements,
   resolveTournamentTierForRanking,
+  tournamentDurationHours,
 } from '../src/lib/rankingPlacement'
 
 assert.equal(TIER_PLACEMENT_POINTS.master.quarters, 180)
-assert.equal(TIER_PLACEMENT_POINTS.social.semi, 90)
+assert.equal(TIER_PLACEMENT_POINTS.regular.semi, 180)
 assert.equal(pointsForPlacement('master', 'tournament_quarters'), 180)
 assert.equal(pointsForPlacement('regular', 'tournament_semifinal'), 180)
 
+// Social removido: curtos (≤2h) → Regular; longos → Master; APC/Master name → Master
 assert.equal(resolveTournamentTierForRanking({ name: 'Torneio de Natal APC' }), 'master')
-assert.equal(resolveTournamentTierForRanking({ name: 'Torneio Social - M3-M4' }), 'social')
-assert.equal(resolveTournamentTierForRanking({ name: 'Albufeira Padel Clube - M3-M4' }), 'regular')
+assert.equal(
+  resolveTournamentTierForRanking({
+    name: 'Torneio Social - M3-M4',
+    start_time: '20:00',
+    end_time: '22:00',
+  }),
+  'regular',
+)
+assert.equal(
+  resolveTournamentTierForRanking({
+    name: 'Albufeira Padel Clube - M3-M4',
+    start_time: '20:00',
+    end_time: '22:00',
+  }),
+  'regular',
+)
+assert.equal(
+  resolveTournamentTierForRanking({
+    name: 'Bocas Team Natal',
+    start_time: '09:30',
+    end_time: '13:30',
+  }),
+  'master',
+)
+assert.equal(
+  resolveTournamentTierForRanking({
+    name: 'Open qualquer',
+    ranking_tier: 'social',
+    start_time: '20:00',
+    end_time: '22:00',
+  }),
+  'regular',
+)
+assert.equal(tournamentDurationHours({ start_time: '20:00', end_time: '22:00' }), 2)
+assert.ok((tournamentDurationHours({ start_date: '2026-04-18', end_date: '2026-04-19' }) ?? 0) > 2)
 
 assert.equal(reasonFromFinalPosition(1), 'tournament_winner')
 assert.equal(reasonFromFinalPosition(3), 'tournament_semifinal')
