@@ -18,6 +18,14 @@
 import { supabase } from './supabase'
 import { reverseRatingForSource } from './levelHistory'
 import { getTeamMatchWinnerLoser } from './knockoutPodium'
+import {
+  TIER_PLACEMENT_POINTS,
+  pointsForPlacement,
+  resolveKnockoutTeamPlacements,
+  resolveTournamentTierForRanking,
+  reasonFromFinalPosition,
+  type PlacementReason,
+} from './rankingPlacement'
 
 // ============================================
 // Types
@@ -769,31 +777,6 @@ export async function processAllUnratedMatches(
 // Pódio (bónus ELO campeão/finalista) — parity with Player app
 // ============================================
 
-function resolveTournamentTierForPodium(tournament: {
-  name?: string | null
-  format?: string | null
-  round_robin_type?: string | null
-  ranking_tier?: string | null
-}): 'master' | 'regular' | 'social' {
-  const explicit = String(tournament.ranking_tier || '').toLowerCase().trim()
-  if (explicit === 'master' || explicit === 'oficial' || explicit === 'oficial_apc') return 'master'
-  if (explicit === 'regular' || explicit === 'open') return 'regular'
-  if (explicit === 'social' || explicit === 'americano' || explicit === 'american') return 'social'
-  const name = String(tournament.name || '').toUpperCase()
-  const format = String(tournament.format || '').toLowerCase()
-  const rr = String(tournament.round_robin_type || '').toLowerCase()
-  if (/\bMASTER\b/.test(name) || /\bOFICIAL\b/.test(name)) return 'master'
-  if (/\bAPC\b/.test(name) && !/SOCIAL|AMERICANO/.test(name)) return 'master'
-  if (format === 'mixed_american' || rr === 'individual' || /SOCIAL|AMERICANO|AMERICAN/.test(name)) return 'social'
-  return 'regular'
-}
-
-const TIER_PLACEMENT_POINTS: Record<'master' | 'regular' | 'social', { first: number; second: number }> = {
-  master: { first: 1000, second: 600 },
-  regular: { first: 500, second: 300 },
-  social: { first: 250, second: 150 },
-}
-
 type CategoryPodiumIds = {
   categoryId: string | null
   championPlayerIds: string[]
@@ -909,11 +892,207 @@ export async function resolvePodiumPlayerIdsByCategory(
   return results
 }
 
+async function resolvePlayerAccount(player: {
+  id: string
+  user_id?: string | null
+  player_account_id?: string | null
+}): Promise<any | null> {
+  if (player.player_account_id) {
+    const { data } = await supabase
+      .from('player_accounts')
+      .select('id, user_id, name, level, rated_matches')
+      .eq('id', player.player_account_id)
+      .maybeSingle()
+    if (data) return data
+  }
+  if (player.user_id) {
+    const { data } = await supabase
+      .from('player_accounts')
+      .select('id, user_id, name, level, rated_matches')
+      .eq('user_id', player.user_id)
+      .maybeSingle()
+    if (data) return data
+  }
+  return null
+}
+
+async function insertRankingTx(opts: {
+  userId: string
+  organizationId: string
+  tournamentId: string
+  reason: PlacementReason
+  points: number
+}): Promise<boolean> {
+  const { data: existingTx } = await supabase
+    .from('ranking_point_transactions')
+    .select('id')
+    .eq('user_id', opts.userId)
+    .eq('reference_id', opts.tournamentId)
+    .eq('reason', opts.reason)
+    .limit(1)
+  if (existingTx?.length) return false
+
+  // Avoid double-counting if player already has a better placement reason for this tournament
+  const { data: anyTx } = await supabase
+    .from('ranking_point_transactions')
+    .select('id, reason')
+    .eq('user_id', opts.userId)
+    .eq('reference_id', opts.tournamentId)
+    .in('reason', [
+      'tournament_winner',
+      'tournament_finalist',
+      'tournament_semifinal',
+      'tournament_quarters',
+    ])
+  const rank = (r: string) =>
+    r === 'tournament_winner' ? 4 : r === 'tournament_finalist' ? 3 : r === 'tournament_semifinal' ? 2 : 1
+  const bestExisting = Math.max(0, ...(anyTx || []).map((t: any) => rank(t.reason)))
+  if (bestExisting >= rank(opts.reason)) return false
+
+  await supabase.from('ranking_point_transactions').insert({
+    user_id: opts.userId,
+    organization_id: opts.organizationId,
+    points_awarded: opts.points,
+    reason: opts.reason,
+    reference_id: opts.tournamentId,
+  })
+  return true
+}
+
+/**
+ * Award ranking 12m points for SF/QF (and RR positions 3–8) without ELO podium.
+ * Idempotent; skips users who already have equal/better placement for the tournament.
+ */
+export async function awardTournamentDeepPlacementPoints(
+  tournamentId: string,
+  categoryId?: string | null,
+): Promise<{ awarded: number; details: string[] }> {
+  const details: string[] = []
+  let awarded = 0
+
+  const { data: tournament } = await supabase
+    .from('tournaments')
+    .select('id, club_id, name, format, round_robin_type, ranking_tier')
+    .eq('id', tournamentId)
+    .maybeSingle()
+  if (!tournament?.club_id) return { awarded: 0, details: ['Sem club_id / torneio'] }
+
+  const organizationId = tournament.club_id as string
+  const tier = resolveTournamentTierForRanking(tournament)
+
+  let catIds: Array<string | null> = []
+  if (categoryId) catIds = [categoryId]
+  else {
+    const { data: cats } = await supabase
+      .from('tournament_categories')
+      .select('id')
+      .eq('tournament_id', tournamentId)
+    catIds = (cats || []).map((c: { id: string }) => c.id)
+    if (catIds.length === 0) catIds = [null]
+  }
+
+  for (const catId of catIds) {
+    let matchesQuery = supabase
+      .from('matches')
+      .select(
+        'id, round, status, team1_id, team2_id, winner_id, team1_score_set1, team2_score_set1, team1_score_set2, team2_score_set2, team1_score_set3, team2_score_set3, category_id',
+      )
+      .eq('tournament_id', tournamentId)
+      .eq('status', 'completed')
+    if (catId) matchesQuery = matchesQuery.eq('category_id', catId)
+    const { data: matches } = await matchesQuery
+
+    let teamsQuery = supabase
+      .from('teams')
+      .select('id, player1_id, player2_id, final_position, category_id')
+      .eq('tournament_id', tournamentId)
+    if (catId) teamsQuery = teamsQuery.eq('category_id', catId)
+    const { data: teams } = await teamsQuery
+    const teamRows = teams || []
+    const teamById = new Map(teamRows.map((t: any) => [t.id, t]))
+
+    const ko = resolveKnockoutTeamPlacements(matches || [])
+    const hasKoPlacement = ko.semiTeamIds.length + ko.quarterTeamIds.length > 0
+
+    type Award = { playerId: string; reason: PlacementReason }
+    const awards: Award[] = []
+
+    if (hasKoPlacement) {
+      for (const teamId of ko.semiTeamIds) {
+        const t = teamById.get(teamId)
+        if (!t) continue
+        for (const pid of [t.player1_id, t.player2_id].filter(Boolean)) {
+          awards.push({ playerId: pid as string, reason: 'tournament_semifinal' })
+        }
+      }
+      for (const teamId of ko.quarterTeamIds) {
+        const t = teamById.get(teamId)
+        if (!t) continue
+        for (const pid of [t.player1_id, t.player2_id].filter(Boolean)) {
+          awards.push({ playerId: pid as string, reason: 'tournament_quarters' })
+        }
+      }
+    } else {
+      // Round-robin / position table fallback (3–4 semi, 5–8 quarters)
+      for (const t of teamRows) {
+        const reason = reasonFromFinalPosition(t.final_position)
+        if (reason !== 'tournament_semifinal' && reason !== 'tournament_quarters') continue
+        for (const pid of [t.player1_id, t.player2_id].filter(Boolean)) {
+          awards.push({ playerId: pid as string, reason })
+        }
+      }
+      if (awards.length === 0) {
+        let playersQuery = supabase
+          .from('players')
+          .select('id, final_position')
+          .eq('tournament_id', tournamentId)
+        if (catId) playersQuery = playersQuery.eq('category_id', catId)
+        const { data: players } = await playersQuery
+        for (const p of players || []) {
+          const reason = reasonFromFinalPosition(p.final_position)
+          if (reason === 'tournament_semifinal' || reason === 'tournament_quarters') {
+            awards.push({ playerId: p.id, reason })
+          }
+        }
+      }
+    }
+
+    if (awards.length === 0) continue
+
+    const playerIds = [...new Set(awards.map((a) => a.playerId))]
+    const { data: playersData } = await supabase
+      .from('players')
+      .select('id, name, user_id, player_account_id')
+      .in('id', playerIds)
+
+    for (const award of awards) {
+      const player = (playersData || []).find((p: any) => p.id === award.playerId)
+      if (!player) continue
+      const acct = await resolvePlayerAccount(player)
+      if (!acct?.user_id) continue
+      const points = pointsForPlacement(tier, award.reason)
+      const inserted = await insertRankingTx({
+        userId: acct.user_id,
+        organizationId,
+        tournamentId,
+        reason: award.reason,
+        points,
+      })
+      if (inserted) {
+        awarded++
+        details.push(`${acct.name || player.name}: ${award.reason} +${points}`)
+      }
+    }
+  }
+
+  return { awarded, details }
+}
+
 /**
  * Applies fixed podium ELO bonuses: champion +0.10 / finalist +0.05.
  * Multi-category: resolves podium **per category** (not global final_position 1/2).
  * Idempotent via player_level_history (source_id=tournamentId, delta=bonus).
- * Also writes ranking_point_transactions for 12m ranking.
+ * Also writes ranking_point_transactions for 12m ranking (1º/2º + QF/SF).
  */
 export async function applyTournamentPodiumBonuses(
   tournamentId: string,
@@ -932,11 +1111,18 @@ export async function applyTournamentPodiumBonuses(
   }
 
   const organizationId = (tournament.club_id as string | null) || null
-  const tier = resolveTournamentTierForPodium(tournament)
+  const tier = resolveTournamentTierForRanking(tournament)
 
   const perCategory = await resolvePodiumPlayerIdsByCategory(tournamentId, categoryId)
   if (perCategory.length === 0) {
-    return { ...empty, message: 'Não foi possível determinar campeões/finalistas por categoria' }
+    const deepOnly = await awardTournamentDeepPlacementPoints(tournamentId, categoryId)
+    return {
+      ...empty,
+      message:
+        deepOnly.awarded > 0
+          ? `Sem pódio 1/2; QF/SF ranking: ${deepOnly.awarded} awards`
+          : 'Não foi possível determinar campeões/finalistas por categoria',
+    }
   }
 
   const championPlayerIds = [...new Set(perCategory.flatMap((c) => c.championPlayerIds))]
@@ -956,23 +1142,7 @@ export async function applyTournamentPodiumBonuses(
 
   const accountByPlayer = new Map<string, any>()
   for (const p of playersData) {
-    let account: any = null
-    if ((p as any).player_account_id) {
-      const { data } = await supabase
-        .from('player_accounts')
-        .select('id, user_id, name, level, rated_matches')
-        .eq('id', (p as any).player_account_id)
-        .maybeSingle()
-      account = data
-    }
-    if (!account && p.user_id) {
-      const { data } = await supabase
-        .from('player_accounts')
-        .select('id, user_id, name, level, rated_matches')
-        .eq('user_id', p.user_id)
-        .maybeSingle()
-      account = data
-    }
+    const account = await resolvePlayerAccount(p as any)
     if (account) accountByPlayer.set(p.id, account)
   }
 
@@ -999,6 +1169,16 @@ export async function applyTournamentPodiumBonuses(
       .limit(1)
     if (already && already.length > 0) {
       appliedAccountIds.add(acct.id)
+      // Still ensure ranking tx exists for podium
+      if (organizationId && acct.user_id) {
+        await insertRankingTx({
+          userId: acct.user_id,
+          organizationId,
+          tournamentId,
+          reason,
+          points: position === 1 ? TIER_PLACEMENT_POINTS[tier].first : TIER_PLACEMENT_POINTS[tier].second,
+        })
+      }
       return
     }
 
@@ -1022,23 +1202,13 @@ export async function applyTournamentPodiumBonuses(
     appliedAccountIds.add(acct.id)
 
     if (organizationId && acct.user_id) {
-      const points = position === 1 ? TIER_PLACEMENT_POINTS[tier].first : TIER_PLACEMENT_POINTS[tier].second
-      const { data: existingTx } = await supabase
-        .from('ranking_point_transactions')
-        .select('id')
-        .eq('user_id', acct.user_id)
-        .eq('reference_id', tournamentId)
-        .eq('reason', reason)
-        .limit(1)
-      if (!existingTx?.length) {
-        await supabase.from('ranking_point_transactions').insert({
-          user_id: acct.user_id,
-          organization_id: organizationId,
-          points_awarded: points,
-          reason,
-          reference_id: tournamentId,
-        })
-      }
+      await insertRankingTx({
+        userId: acct.user_id,
+        organizationId,
+        tournamentId,
+        reason,
+        points: position === 1 ? TIER_PLACEMENT_POINTS[tier].first : TIER_PLACEMENT_POINTS[tier].second,
+      })
     }
 
     const row = {
@@ -1059,13 +1229,19 @@ export async function applyTournamentPodiumBonuses(
     await applyBonus(pid, PODIUM_BONUS_FINALIST, 'tournament_finalist', 2)
   }
 
+  const deep = await awardTournamentDeepPlacementPoints(tournamentId, categoryId)
+
+  const podiumMsg =
+    champions.length + finalists.length > 0
+      ? `Pódio (${perCategory.length} cat.): ${champions.length} campeão(ões) +${PODIUM_BONUS_CHAMPION}, ${finalists.length} finalista(s) +${PODIUM_BONUS_FINALIST}`
+      : 'Pódio já aplicado ou sem contas'
+  const deepMsg = deep.awarded > 0 ? `; QF/SF ranking +${deep.awarded}` : ''
+
   return {
-    applied: champions.length + finalists.length > 0,
+    applied: champions.length + finalists.length > 0 || deep.awarded > 0,
     champions,
     finalists,
-    message: champions.length + finalists.length > 0
-      ? `Pódio (${perCategory.length} cat.): ${champions.length} campeão(ões) +${PODIUM_BONUS_CHAMPION}, ${finalists.length} finalista(s) +${PODIUM_BONUS_FINALIST}`
-      : 'Pódio já aplicado ou sem contas',
+    message: podiumMsg + deepMsg,
   }
 }
 
