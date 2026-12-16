@@ -18,6 +18,10 @@ type EditTournamentModalProps = {
   isIndependentOrganizer?: boolean;
 };
 
+type HostOption =
+  | { kind: 'club'; id: string; name: string; ownerId: string | null }
+  | { kind: 'organizer'; id: string; name: string; userId: string };
+
 export default function EditTournamentModal({ tournament, onClose, onSuccess, isIndependentOrganizer }: EditTournamentModalProps) {
   const { t } = useI18n();
   const { user } = useAuth();
@@ -57,6 +61,11 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
   const [leagues, setLeagues] = useState<Array<{ id: string; name: string; categories?: string[] }>>([]);
   const [selectedLeagues, setSelectedLeagues] = useState<Map<string, { category: string | null; groupFilter: string | null }>>(new Map());
   const [clubs, setClubs] = useState<Array<{ id: string; name: string; owner_id: string | null; city?: string | null }>>([]);
+  const [hostOptions, setHostOptions] = useState<HostOption[]>([]);
+  const [selectedHostKey, setSelectedHostKey] = useState<string>(
+    !isIndependentOrganizer && (tournament as any).club_id ? `club:${(tournament as any).club_id}` : ''
+  );
+  const [ownerOrganizerName, setOwnerOrganizerName] = useState('');
   const [selectedClubId, setSelectedClubId] = useState<string>((tournament as any).club_id || '');
   const parsedLadderVenues = parseClubIds((tournament as any).club_ids, (tournament as any).club_id);
   const initialLadderClubIds =
@@ -77,24 +86,35 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
     if (user) {
       fetchLeagues();
       fetchTournamentLeagues();
-      fetchClubs();
+      fetchHosts();
     }
   }, [user]);
 
-  // Map tournament.club_ids → organizer venue ids for independent organizers
+  const selectedHost = hostOptions.find(h => selectedHostKey === `${h.kind}:${h.id}`);
+  const isOrganizerHost = selectedHostKey
+    ? selectedHostKey.startsWith('organizer:')
+    : !!isIndependentOrganizer;
+  const organizerHostUserId =
+    selectedHost?.kind === 'organizer'
+      ? selectedHost.userId
+      : isIndependentOrganizer
+        ? user?.id || null
+        : ((tournament as any).user_id as string | null) || null;
+
+  // Map tournament.club_ids → organizer venue ids for organizer hosts
   useEffect(() => {
-    if (!isIndependentOrganizer || !user?.id) return;
+    if (!isOrganizerHost || !organizerHostUserId) return;
     const clubIds = parseClubIds((tournament as any).club_ids, (tournament as any).club_id);
     if (clubIds.length === 0) return;
     (async () => {
       const { data } = await supabase
         .from('organizer_venues')
         .select('id, club_id')
-        .eq('user_id', user.id)
+        .eq('user_id', organizerHostUserId)
         .in('club_id', clubIds);
       if (data) setSelectedVenueIds(data.map(v => v.id));
     })();
-  }, [isIndependentOrganizer, user?.id, tournament]);
+  }, [isOrganizerHost, organizerHostUserId, tournament]);
 
   useEffect(() => {
     if (selectedClubId) {
@@ -104,16 +124,46 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
     }
   }, [selectedClubId]);
 
-  const fetchClubs = async () => {
-    const { data } = await supabase
-      .from('clubs')
-      .select('id, name, owner_id, city')
-      .eq('is_active', true)
-      .order('name');
+  const fetchHosts = async () => {
+    const [{ data: clubData }, { data: orgData }] = await Promise.all([
+      supabase.from('clubs').select('id, name, owner_id, city').eq('is_active', true).order('name'),
+      supabase
+        .from('organizers')
+        .select('id, name, club_name, user_id, is_active')
+        .eq('is_active', true)
+        .order('name'),
+    ]);
 
-    if (data) {
-      setClubs(data);
-    }
+    const clubList = clubData || [];
+    setClubs(clubList);
+
+    const organizers = (orgData || []).filter(o => o.user_id);
+    const options: HostOption[] = [
+      ...clubList.map(c => ({
+        kind: 'club' as const,
+        id: c.id,
+        name: c.name,
+        ownerId: c.owner_id,
+      })),
+      ...organizers.map(o => ({
+        kind: 'organizer' as const,
+        id: o.id,
+        name: o.name || o.club_name || 'Organizador',
+        userId: o.user_id as string,
+      })),
+    ].sort((a, b) => a.name.localeCompare(b.name, 'pt'));
+    setHostOptions(options);
+
+    const ownerId = ((tournament as any).user_id as string | null) || (isIndependentOrganizer ? user?.id : null);
+    const owner = organizers.find(o => o.user_id === ownerId);
+    if (owner) setOwnerOrganizerName(owner.name || owner.club_name || '');
+
+    setSelectedHostKey(prev => {
+      if (prev) return prev;
+      if (isIndependentOrganizer && owner) return `organizer:${owner.id}`;
+      if ((tournament as any).club_id) return `club:${(tournament as any).club_id}`;
+      return owner ? `organizer:${owner.id}` : '';
+    });
   };
 
   const fetchClubCourts = async (clubId: string) => {
@@ -361,7 +411,7 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
       resolvedClubIds = selectedClubIds;
       effectiveCourtNames = [];
     } else if (isClubLeagueFmt) {
-      if (isIndependentOrganizer) {
+      if (isOrganizerHost) {
         resolvedClubIds = await clubIdsFromOrganizerVenues(selectedVenueIds);
         primaryClubId = resolvedClubIds[0] || selectedClubId || null;
       } else {
@@ -369,7 +419,7 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
         resolvedClubIds = selectedClubId ? [selectedClubId] : null;
       }
       effectiveCourtNames = [];
-    } else if (isIndependentOrganizer) {
+    } else if (isOrganizerHost) {
       resolvedClubIds = await clubIdsFromOrganizerVenues(selectedVenueIds);
       primaryClubId = resolvedClubIds[0] || null;
       effectiveCourtNames = selectedCourtNames;
@@ -896,9 +946,37 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
               </div>
             ) : (
             <div className="space-y-4">
-              {isIndependentOrganizer && user?.id ? (
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">Clube ou Organizador</label>
+                {ownerOrganizerName && (
+                  <p className="text-xs text-gray-500 mb-2">
+                    Organizador do torneio: <span className="font-semibold text-gray-700">{ownerOrganizerName}</span>
+                  </p>
+                )}
+                <select
+                  value={selectedHostKey}
+                  onChange={(e) => {
+                    const key = e.target.value;
+                    setSelectedHostKey(key);
+                    setSelectedCourtNames([]);
+                    setSelectedVenueIds([]);
+                    setManualCourtNames([]);
+                    setSelectedClubId(key.startsWith('club:') ? key.slice(5) : '');
+                  }}
+                  className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                >
+                  <option value="">{(t.tournament as any).noClubOption || '-- Sem clube (organizador independente) --'}</option>
+                  {hostOptions.map((opt) => (
+                    <option key={`${opt.kind}:${opt.id}`} value={`${opt.kind}:${opt.id}`}>
+                      {opt.kind === 'organizer' ? `Organizador · ${opt.name}` : `Clube · ${opt.name}`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {isOrganizerHost && organizerHostUserId && (
                 <OrganizerVenuePicker
-                  userId={user.id}
+                  userId={organizerHostUserId}
                   selectedVenueIds={selectedVenueIds}
                   onChangeVenues={setSelectedVenueIds}
                   selectedCourtNames={selectedCourtNames}
@@ -906,26 +984,9 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
                   hideCourts={formData.format === 'club_league'}
                   selectOnly
                 />
-              ) : (
-              <>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-2">Clube ou Organizador</label>
-                <select
-                  value={selectedClubId}
-                  onChange={(e) => {
-                    setSelectedClubId(e.target.value);
-                    setSelectedCourtNames([]);
-                  }}
-                  className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                >
-                  <option value="">{(t.tournament as any).noClubOption || '-- Sem clube (organizador independente) --'}</option>
-                  {clubs.map((club) => (
-                    <option key={club.id} value={club.id}>{club.name}</option>
-                  ))}
-                </select>
-              </div>
+              )}
 
-              {selectedClubId && clubCourts.length > 0 && formData.format !== 'club_league' && (
+              {!isOrganizerHost && selectedClubId && clubCourts.length > 0 && formData.format !== 'club_league' && (
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <label className="block text-sm font-medium text-gray-700">Campos do Torneio</label>
@@ -982,19 +1043,19 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
                 </div>
               )}
 
-              {selectedClubId && clubCourts.length === 0 && formData.format !== 'club_league' && (
+              {!isOrganizerHost && selectedClubId && clubCourts.length === 0 && formData.format !== 'club_league' && (
                 <p className="text-sm text-amber-600 bg-amber-50 p-3 rounded-lg">
                   Este clube nao tem campos configurados. Configure os campos na gestao do clube.
                 </p>
               )}
 
-              {selectedClubId && formData.format === 'club_league' && (
+              {!isOrganizerHost && selectedClubId && formData.format === 'club_league' && (
                 <p className="text-xs text-emerald-800 bg-emerald-50 p-3 rounded-lg">
                   Liga de Clubes: os jogos e horários definem-se depois no calendário da liga.
                 </p>
               )}
 
-              {!selectedClubId && formData.format !== 'club_league' && (
+              {!isOrganizerHost && !selectedClubId && formData.format !== 'club_league' && (
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">
                     {(t.tournament as any).manualCourts || 'Campos do Torneio'} *
@@ -1062,8 +1123,6 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
                     </p>
                   )}
                 </div>
-              )}
-              </>
               )}
             </div>
             )}
