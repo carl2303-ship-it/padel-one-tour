@@ -1,4 +1,5 @@
 import { boostpadelSupabase, Organization } from './boostpadelSupabase';
+import { supabase } from './supabase';
 
 export type ThemeBrand = 'boost' | 'padel1';
 
@@ -20,6 +21,7 @@ export const BRAND_LOGOS: Record<ThemeBrand, string> = {
 
 let cachedOrganization: Organization | null = null;
 let cachedBrand: ThemeBrand | null = null;
+let cachedOrganizationLogo: string | null = null;
 
 export function extractTenantSlug(): string | null {
   const segment = window.location.pathname.split('/').filter(Boolean)[0];
@@ -135,6 +137,10 @@ export function getActiveOrganization(): Organization | null {
   return cachedOrganization;
 }
 
+export function getActiveOrganizationLogo(): string | null {
+  return cachedOrganizationLogo;
+}
+
 export function getBrandLogoUrl(brand?: ThemeBrand): string {
   return BRAND_LOGOS[brand || getActiveBrand()];
 }
@@ -160,6 +166,15 @@ export async function initializeOrganizationTheme(): Promise<{
 
       if (org.language) {
         localStorage.setItem('preferred-language', org.language);
+      }
+
+      if (org.tour_user_id) {
+        const { data: logoRow } = await supabase
+          .from('user_logo_settings')
+          .select('logo_url')
+          .eq('user_id', org.tour_user_id)
+          .maybeSingle();
+        cachedOrganizationLogo = logoRow?.logo_url?.trim() || null;
       }
     }
   }
