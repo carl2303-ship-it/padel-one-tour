@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { supabase } from './supabase';
+import { signInPlayerWithPhonePin } from './playerPinLogin';
 import type { User, Session } from '@supabase/supabase-js';
 
 interface AuthContextType {
@@ -65,33 +66,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signIn = async (emailOrPhone: string, password: string) => {
     try {
-      let email = emailOrPhone;
       const trimmedInput = emailOrPhone.trim();
       const looksLikeEmail = trimmedInput.includes('@');
 
-      // Accept phone login with or without +XX.
+      // Player accounts sign in with phone + Padel1 PIN, same as padel1.app.
+      // Organizer login stays on email + password below.
       if (!looksLikeEmail) {
-        const response = await fetch(
-          `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/get-player-login-email`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
-            },
-            body: JSON.stringify({ phone_number: trimmedInput }),
-          }
-        );
-
-        const data = await response.json();
-
-        if (data.success && data.email) {
-          email = data.email;
+        const { error: pinError } = await signInPlayerWithPhonePin(trimmedInput, password);
+        if (pinError) {
+          return { error: new Error(pinError) };
         }
+        return { error: null };
       }
 
       const { error } = await supabase.auth.signInWithPassword({
-        email,
+        email: trimmedInput,
         password,
       });
       return { error };

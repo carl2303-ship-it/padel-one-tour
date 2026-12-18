@@ -21,6 +21,11 @@ import {
 } from '../lib/teamRegistrationGuards';
 import { Trophy, Calendar, Users, MapPin, Clock, CheckCircle, CreditCard, User, LogIn, ArrowRight, Phone, ChevronDown } from 'lucide-react';
 import { clubTournamentCapacity, isClubTournamentFormat } from '../lib/clubFormats';
+import {
+  playerLoginNeedsPin,
+  signInPlayerWithPhonePin,
+  type PlayerPinLoginError,
+} from '../lib/playerPinLogin';
 
 type ClubTournamentTeamRow = {
   team_id: string;
@@ -111,6 +116,7 @@ interface PlayerAccount {
   user_id: string | null;
   player_category: string | null;
   level: number | null;
+  has_custom_password?: boolean | null;
 }
 
 
@@ -666,9 +672,24 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
     setLoading(false);
   };
 
+  const loginErrorMessage = (code: PlayerPinLoginError) => {
+    if (code === 'missing_pin' || code === 'password_required') return t.registration.pleaseEnterPin;
+    if (code === 'invalid_credentials') return t.registration.pinIncorrect;
+    if (code === 'rate_limited') return t.registration.loginRateLimited;
+    if (code === 'not_found') return t.registration.loginAccountMissing;
+    if (code === 'invalid_phone') return t.registration.pleaseEnterPhoneWithCountryCode;
+    return t.registration.loginFailed;
+  };
+
   const handleLogin = async () => {
-    if (!existingAccount || !loginPassword) {
-      setLoginError(t.registration.pleaseEnterPassword);
+    if (!existingAccount) {
+      setLoginError(t.registration.loginAccountMissing);
+      return;
+    }
+
+    const needsPin = playerLoginNeedsPin(existingAccount.has_custom_password);
+    if (needsPin && !loginPassword.trim()) {
+      setLoginError(t.registration.pleaseEnterPin);
       return;
     }
 
@@ -676,33 +697,13 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
     setLoginError('');
 
     try {
-      const response = await fetch(
-        `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/get-player-login-email`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
-          },
-          body: JSON.stringify({ phone_number: existingAccount.phone_number }),
-        }
+      const { error } = await signInPlayerWithPhonePin(
+        existingAccount.phone_number,
+        loginPassword,
       );
 
-      const emailData = await response.json();
-
-      if (!emailData?.success || !emailData?.email) {
-        setLoginError('Erro ao verificar conta');
-        setLoginLoading(false);
-        return;
-      }
-
-      const { error } = await supabase.auth.signInWithPassword({
-        email: emailData.email,
-        password: loginPassword,
-      });
-
       if (error) {
-        setLoginError('Password incorreta');
+        setLoginError(loginErrorMessage(error));
         setLoginLoading(false);
         return;
       }
@@ -711,8 +712,8 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
       checkMembership(existingAccount.phone_number);
       setStep('register');
       await resumeClubTournamentSignup(existingAccount.phone_number, existingAccount.id);
-    } catch (err) {
-      setLoginError('Erro ao fazer login');
+    } catch {
+      setLoginError(t.registration.loginFailed);
     } finally {
       setLoginLoading(false);
     }
@@ -1715,14 +1716,14 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
         <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-4">
           <LogIn className="w-8 h-8 text-green-600" />
         </div>
-        <h2 className="text-2xl font-bold text-gray-900 mb-2">{t.registration.accountFound}</h2>
-        <p className="text-gray-600">
+        <h2 className="text-2xl sm:text-3xl font-bold text-gray-900 mb-2">{t.registration.accountFound}</h2>
+        <p className="text-lg text-gray-700">
           {t.registration.welcomeBack} <span className="font-semibold">{existingAccount?.name}</span>! {t.registration.loginToContinue}
         </p>
       </div>
 
       {loginError && (
-        <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg mb-6">
+        <div className="bg-red-50 border border-red-200 text-red-800 px-4 py-4 rounded-lg mb-6 text-base sm:text-lg leading-relaxed">
           {loginError}
         </div>
       )}
@@ -1733,37 +1734,40 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
             <User className="w-5 h-5 text-blue-600" />
           </div>
           <div>
-            <p className="font-semibold text-gray-900">{existingAccount?.name}</p>
-            <p className="text-sm text-gray-500">{existingAccount?.phone_number}</p>
+            <p className="font-semibold text-lg text-gray-900">{existingAccount?.name}</p>
+            <p className="text-base text-gray-600">{existingAccount?.phone_number}</p>
           </div>
         </div>
       </div>
 
       <div className="space-y-4">
         <div>
-          <label className="block text-sm font-medium text-gray-700 mb-2">
-            Password
+          <label className="block text-lg font-semibold text-gray-800 mb-2">
+            {t.registration.accessPinLabel}
           </label>
           <input
             type="password"
+            autoComplete="current-password"
             value={loginPassword}
             onChange={(e) => setLoginPassword(e.target.value)}
             onKeyPress={(e) => e.key === 'Enter' && handleLogin()}
-            className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-            placeholder="Introduza a sua password"
+            className="w-full px-4 py-4 text-2xl tracking-widest border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+            placeholder={t.registration.accessPinPlaceholder}
             autoFocus
           />
-          <p className="text-xs text-gray-500 mt-2">
-            Password padrao: Player + ultimos 4 digitos do telefone + !
+          <p className="text-base text-gray-700 mt-3 leading-relaxed">
+            {playerLoginNeedsPin(existingAccount?.has_custom_password)
+              ? t.registration.accessPinHint
+              : t.registration.phoneOnlyLoginHint}
           </p>
         </div>
 
         <button
           onClick={handleLogin}
-          disabled={loginLoading || !loginPassword}
-          className="w-full px-6 py-4 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-bold text-lg disabled:opacity-50 disabled:cursor-not-allowed"
+          disabled={loginLoading || (playerLoginNeedsPin(existingAccount?.has_custom_password) && !loginPassword.trim())}
+          className="w-full px-6 py-4 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-bold text-xl disabled:opacity-50 disabled:cursor-not-allowed"
         >
-          {loginLoading ? 'A entrar...' : 'Entrar e Inscrever'}
+          {loginLoading ? t.registration.loggingIn : t.registration.loginAndRegister}
         </button>
 
         <div className="relative">
