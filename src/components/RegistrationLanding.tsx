@@ -19,13 +19,8 @@ import {
   alreadyRegisteredTeamMessage,
   findTeamsUsingPhones,
 } from '../lib/teamRegistrationGuards';
-import { Trophy, Calendar, Users, MapPin, Clock, CheckCircle, CreditCard, User, LogIn, ArrowRight, Phone, ChevronDown } from 'lucide-react';
+import { Trophy, Calendar, Users, MapPin, Clock, CheckCircle, CreditCard, User, ArrowRight, Phone, ChevronDown } from 'lucide-react';
 import { clubTournamentCapacity, isClubTournamentFormat } from '../lib/clubFormats';
-import {
-  playerLoginNeedsPin,
-  signInPlayerWithPhonePin,
-  type PlayerPinLoginError,
-} from '../lib/playerPinLogin';
 
 type ClubTournamentTeamRow = {
   team_id: string;
@@ -106,7 +101,7 @@ type RegistrationLandingProps = {
   onClose: () => void;
 };
 
-type RegistrationStep = 'check_account' | 'login' | 'register' | 'no_account';
+type RegistrationStep = 'check_account' | 'register' | 'no_account';
 
 interface PlayerAccount {
   id?: string;
@@ -162,9 +157,6 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
   const [step, setStep] = useState<RegistrationStep>('check_account');
   const [checkPhone, setCheckPhone] = useState('');
   const [existingAccount, setExistingAccount] = useState<PlayerAccount | null>(null);
-  const [loginPassword, setLoginPassword] = useState('');
-  const [loginError, setLoginError] = useState('');
-  const [loginLoading, setLoginLoading] = useState(false);
   const [loggedInPlayer, setLoggedInPlayer] = useState<PlayerAccount | null>(null);
 
   const [formData, setFormData] = useState({
@@ -664,79 +656,17 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
         player1Phone: normalizedPhone,
       }));
       checkMembership(normalizedPhone);
-      setStep('login');
+      setStep('register');
+      if (isClubTournamentFormat(tournament.format)) {
+        void loadClubTournamentTeams();
+        void resumeClubTournamentSignup(normalizedPhone, account.id);
+      }
     } else {
       setCheckPhone(normalizedPhone);
       setStep('no_account');
     }
 
     setLoading(false);
-  };
-
-  const loginErrorMessage = (code: PlayerPinLoginError) => {
-    if (code === 'missing_pin' || code === 'password_required') return t.registration.pleaseEnterPin;
-    if (code === 'invalid_credentials') return t.registration.pinIncorrect;
-    if (code === 'rate_limited') return t.registration.loginRateLimited;
-    if (code === 'not_found') return t.registration.loginAccountMissing;
-    if (code === 'invalid_phone') return t.registration.pleaseEnterPhoneWithCountryCode;
-    return t.registration.loginFailed;
-  };
-
-  const handleLogin = async () => {
-    if (!existingAccount) {
-      setLoginError(t.registration.loginAccountMissing);
-      return;
-    }
-
-    const needsPin = playerLoginNeedsPin(existingAccount.has_custom_password);
-    if (needsPin && !loginPassword.trim()) {
-      setLoginError(t.registration.pleaseEnterPin);
-      return;
-    }
-
-    setLoginLoading(true);
-    setLoginError('');
-
-    try {
-      const { error } = await signInPlayerWithPhonePin(
-        existingAccount.phone_number,
-        loginPassword,
-      );
-
-      if (error) {
-        setLoginError(loginErrorMessage(error));
-        setLoginLoading(false);
-        return;
-      }
-
-      setLoggedInPlayer(existingAccount);
-      checkMembership(existingAccount.phone_number);
-      setStep('register');
-      await resumeClubTournamentSignup(existingAccount.phone_number, existingAccount.id);
-    } catch {
-      setLoginError(t.registration.loginFailed);
-    } finally {
-      setLoginLoading(false);
-    }
-  };
-
-  const handleSkipLogin = () => {
-    if (existingAccount) {
-      setFormData(prev => ({
-        ...prev,
-        player1Name: existingAccount.name || '',
-        player1Email: existingAccount.email || '',
-        player1Phone: existingAccount.phone_number,
-      }));
-      checkMembership(existingAccount.phone_number);
-    }
-    setStep('register');
-    if (isClubTournamentFormat(tournament.format)) {
-      void loadClubTournamentTeams();
-      if (existingAccount) {
-        void resumeClubTournamentSignup(existingAccount.phone_number, existingAccount.id);
-      }
-    }
   };
 
   const lookupPartnerByPhone = async (phone: string) => {
@@ -1694,98 +1624,6 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
     </div>
   );
 
-  const renderLoginStep = () => (
-    <div className="bg-white rounded-2xl shadow-lg p-8">
-      <div className="text-center mb-8">
-        <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-4">
-          <LogIn className="w-8 h-8 text-green-600" />
-        </div>
-        <h2 className="text-2xl sm:text-3xl font-bold text-gray-900 mb-2">{t.registration.accountFound}</h2>
-        <p className="text-lg text-gray-700">
-          {t.registration.welcomeBack} <span className="font-semibold">{existingAccount?.name}</span>! {t.registration.loginToContinue}
-        </p>
-      </div>
-
-      {loginError && (
-        <div className="bg-red-50 border border-red-200 text-red-800 px-4 py-4 rounded-lg mb-6 text-base sm:text-lg leading-relaxed">
-          {loginError}
-        </div>
-      )}
-
-      <div className="bg-gray-50 rounded-lg p-4 mb-6">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 bg-blue-100 rounded-full flex items-center justify-center">
-            <User className="w-5 h-5 text-blue-600" />
-          </div>
-          <div>
-            <p className="font-semibold text-lg text-gray-900">{existingAccount?.name}</p>
-            <p className="text-base text-gray-600">{existingAccount?.phone_number}</p>
-          </div>
-        </div>
-      </div>
-
-      <div className="space-y-4">
-        <div>
-          <label className="block text-lg font-semibold text-gray-800 mb-2">
-            {t.registration.accessPinLabel}
-          </label>
-          <input
-            type="password"
-            autoComplete="current-password"
-            value={loginPassword}
-            onChange={(e) => setLoginPassword(e.target.value)}
-            onKeyPress={(e) => e.key === 'Enter' && handleLogin()}
-            className="w-full px-4 py-4 text-2xl tracking-widest border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-            placeholder={t.registration.accessPinPlaceholder}
-            autoFocus
-          />
-          <p className="text-base text-gray-700 mt-3 leading-relaxed">
-            {playerLoginNeedsPin(existingAccount?.has_custom_password)
-              ? t.registration.accessPinHint
-              : t.registration.phoneOnlyLoginHint}
-          </p>
-        </div>
-
-        <button
-          onClick={handleLogin}
-          disabled={loginLoading || (playerLoginNeedsPin(existingAccount?.has_custom_password) && !loginPassword.trim())}
-          className="w-full px-6 py-4 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-bold text-xl disabled:opacity-50 disabled:cursor-not-allowed"
-        >
-          {loginLoading ? t.registration.loggingIn : t.registration.loginAndRegister}
-        </button>
-
-        <div className="relative">
-          <div className="absolute inset-0 flex items-center">
-            <div className="w-full border-t border-gray-200"></div>
-          </div>
-          <div className="relative flex justify-center text-sm">
-            <span className="px-4 bg-white text-gray-500">{t.registration.or}</span>
-          </div>
-        </div>
-
-        <button
-          onClick={handleSkipLogin}
-          className={`w-full px-6 border-2 border-gray-200 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors font-medium ${
-            isClubTournamentFormat(tournament.format) ? 'py-4 text-lg' : 'py-3'
-          }`}
-        >
-          {t.registration.continueWithoutLogin}
-        </button>
-
-        <button
-          onClick={() => {
-            setStep('check_account');
-            setExistingAccount(null);
-            setLoginPassword('');
-            setLoginError('');
-          }}
-          className="w-full text-gray-500 hover:text-gray-700 transition-colors text-sm"
-        >
-          {t.registration.useAnotherPhone}
-        </button>
-      </div>
-    </div>
-  );
 
   const renderNoAccountStep = () => {
     const returnUrl = window.location.href;
@@ -1798,17 +1636,17 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
             <User className="w-8 h-8 text-amber-600" />
           </div>
           <h2 className="text-2xl font-bold text-gray-900 mb-2">Conta não encontrada</h2>
-          <p className="text-gray-600">
-            O número <span className="font-semibold">{checkPhone}</span> não está registado na nossa plataforma.
+          <p className="text-base text-gray-700 leading-relaxed">
+            O número <span className="font-semibold">{checkPhone}</span> ainda não tem conta Padel1.
           </p>
         </div>
 
         <div className="bg-blue-50 border border-blue-200 rounded-lg p-5 mb-6">
-          <h3 className="font-semibold text-blue-900 mb-2">Para se inscrever neste torneio:</h3>
-          <ol className="text-sm text-blue-800 space-y-2 list-decimal list-inside">
-            <li>Crie a sua conta de jogador na app Padel One</li>
-            <li>Após criar a conta, volte a esta página</li>
-            <li>Insira novamente o seu telefone para se inscrever</li>
+          <h3 className="font-semibold text-blue-900 mb-2 text-lg">Para te inscreveres:</h3>
+          <ol className="text-base text-blue-900 space-y-2 list-decimal list-inside leading-relaxed">
+            <li>Cria a conta em padel1.app com este telemóvel.</li>
+            <li>Depois de a criares, volta a esta página.</li>
+            <li>Escreve outra vez o telemóvel. A inscrição abre logo, sem PIN.</li>
           </ol>
         </div>
 
@@ -1817,9 +1655,15 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
             onClick={() => { window.location.href = playerAppUrl; }}
             className="w-full px-6 py-4 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors font-bold text-lg flex items-center justify-center gap-2"
           >
-            Criar Conta de Jogador
+            Criar conta na Padel1
             <ArrowRight className="w-5 h-5" />
           </button>
+          <a
+            href={playerAppUrl}
+            className="block text-center text-base text-blue-700 underline"
+          >
+            Abrir o link para criar conta na Padel1
+          </a>
 
           <button
             onClick={() => {
@@ -2375,7 +2219,6 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
           {renderTournamentInfo()}
 
           {step === 'check_account' && renderCheckAccountStep()}
-          {step === 'login' && renderLoginStep()}
           {step === 'no_account' && renderNoAccountStep()}
           {step === 'register' && renderRegistrationForm()}
         </div>
