@@ -15,6 +15,9 @@ import EditClubLeagueTeamModal from './EditClubLeagueTeamModal';
 import ClubLeagueLineupModal from './ClubLeagueLineupModal';
 import ClubLeagueResultsModal from './ClubLeagueResultsModal';
 import ClubLeagueScheduleModal from './ClubLeagueScheduleModal';
+import ClubTournamentScheduleModal from './ClubTournamentScheduleModal';
+import ClubTournamentLineupModal from './ClubTournamentLineupModal';
+import ClubTournamentResultsModal from './ClubTournamentResultsModal';
 import {
   formatEuDate,
   formatEuDateTime,
@@ -167,7 +170,9 @@ export default function ClubLeagueView({
   const maxPerTeam = tournament.club_max_players_per_team || 12;
   const [captainTeamIds, setCaptainTeamIds] = useState<Set<string>>(new Set());
   const [tab, setTab] = useState<Tab>('teams');
-  const [calendarMode, setCalendarMode] = useState<CalendarMode>('teams');
+  const [calendarMode, setCalendarMode] = useState<CalendarMode>(
+    isClubTournamentFormat(tournament.format) ? 'matchdays' : 'teams',
+  );
   const [calendarTeamId, setCalendarTeamId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -252,7 +257,20 @@ export default function ClubLeagueView({
       setStandings((stRes.data || []) as ClubLeagueStanding[]);
 
       const submitted = new Set<string>();
-      if (!statusRes.error && Array.isArray(statusRes.data)) {
+      if (isTournament) {
+        const { data: doubles } = await supabase
+          .from('club_tournament_doubles')
+          .select('matchday_id, team_id')
+          .eq('tournament_id', tournament.id);
+        const confByMatchday = new Map<string, string>();
+        for (const conf of (confRes.data || []) as ClubLeagueConfrontation[]) {
+          if (conf.matchday_id) confByMatchday.set(conf.matchday_id, conf.id);
+        }
+        for (const row of doubles || []) {
+          const confId = confByMatchday.get(row.matchday_id);
+          if (confId) submitted.add(`${confId}:${row.team_id}`);
+        }
+      } else if (!statusRes.error && Array.isArray(statusRes.data)) {
         for (const row of statusRes.data as LineupStatusRow[]) {
           if (row.submitted) submitted.add(`${row.confrontation_id}:${row.team_id}`);
         }
@@ -538,7 +556,9 @@ export default function ClubLeagueView({
               className="flex items-center gap-1 px-3 py-1.5 text-sm border rounded-lg disabled:opacity-50"
             >
               <Calendar className="w-4 h-4" />
-              {confrontations.length > 0 ? 'Redefinir calendário' : 'Definir datas e gerar'}
+              {isTournament
+                ? (confrontations.length > 0 ? 'Redefinir jornadas' : 'Definir jornadas')
+                : (confrontations.length > 0 ? 'Redefinir calendário' : 'Definir datas e gerar')}
             </button>
           </div>
         )}
@@ -549,8 +569,8 @@ export default function ClubLeagueView({
           <p className="text-sm text-gray-600">
             {isTournament
               ? isOrganizer
-                ? `${teams.length} equipas · máximo ${maxPerTeam} jogadores por equipa · depois das inscrições defines o capitão, que nomeia as 3 duplas`
-                : `${teams.length} equipas · máximo ${maxPerTeam} jogadores por equipa · o capitão nomeia as 3 duplas`
+                ? `${teams.length} equipas · máximo ${maxPerTeam} jogadores por equipa · ${tournament.number_of_courts || 1} campo(s) · o capitão nomeia as duplas de cada jornada antes do início`
+                : `${teams.length} equipas · máximo ${maxPerTeam} jogadores por equipa · o capitão nomeia as duplas de cada jornada antes do início`
               : `${teams.length} clubes · pode inscrever só o capitão e completar o plantel depois (lineup exige 6)`}
           </p>
           {teams.length === 0 && (
@@ -629,7 +649,11 @@ export default function ClubLeagueView({
         <div className="space-y-4">
           {matchdays.length === 0 && (
             <div className="bg-white rounded-xl shadow-lg p-6 text-center text-gray-500 text-sm space-y-3">
-              <p>Sem jornadas. Define as datas/horas e gera o calendário casa/fora.</p>
+              <p>
+                {isTournament
+                  ? 'Sem jornadas. Define quantas jornadas há e o dia e a hora de cada uma.'
+                  : 'Sem jornadas. Define as datas/horas e gera o calendário casa/fora.'}
+              </p>
               {isOrganizer && (
                 <button
                   type="button"
@@ -638,7 +662,7 @@ export default function ClubLeagueView({
                   className="inline-flex items-center gap-1 px-3 py-1.5 text-sm bg-emerald-600 text-white rounded-lg disabled:opacity-50"
                 >
                   <Calendar className="w-4 h-4" />
-                  Definir datas e gerar
+                  {isTournament ? 'Definir jornadas' : 'Definir datas e gerar'}
                 </button>
               )}
             </div>
@@ -646,9 +670,10 @@ export default function ClubLeagueView({
 
           {matchdays.length > 0 && (
             <div className="bg-white rounded-xl shadow-lg p-3 space-y-3">
-              <p className="text-xs text-gray-500">
-                Só os capitães submetem e veem as suas equipas na Padel1 até 30 min antes do jogo.
-                Até lá o organizador vê apenas se as equipas já foram submetidas (sem jogadores).
+              <p className="text-base text-gray-700 leading-relaxed">
+                {isTournament
+                  ? 'Em cada jornada cada equipa põe várias duplas a jogar ao mesmo tempo. O número depende dos jogadores inscritos e dos campos. O capitão nomeia as duplas antes do início. Um jogador pode jogar várias jornadas, mas nunca duas vezes com o mesmo parceiro.'
+                  : 'Só os capitães submetem e veem as suas equipas na Padel1 até 30 min antes do jogo. Até lá o organizador vê apenas se as equipas já foram submetidas (sem jogadores).'}
               </p>
               <div className="flex flex-wrap gap-2">
                 <button
@@ -701,7 +726,8 @@ export default function ClubLeagueView({
                   {calendarTeamId ? teamById.get(calendarTeamId)?.name : 'Equipa'}
                 </h3>
                 <p className="text-xs text-gray-500">
-                  {teamCalendar.length} jogo{teamCalendar.length === 1 ? '' : 's'} · casa/fora
+                  {teamCalendar.length} jogo{teamCalendar.length === 1 ? '' : 's'}
+                  {isTournament ? '' : ' · casa/fora'}
                 </p>
               </div>
               {teamCalendar.length === 0 ? (
@@ -725,6 +751,7 @@ export default function ClubLeagueView({
                         <div className="flex flex-col sm:flex-row sm:items-center gap-2 justify-between">
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-2 mb-1">
+                              {!isTournament && (
                               <span
                                 className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
                                   isHome
@@ -734,10 +761,11 @@ export default function ClubLeagueView({
                               >
                                 {isHome ? 'Casa' : 'Fora'}
                               </span>
+                              )}
                               <span className="text-xs text-gray-500">
                                 {md?.label ||
                                   (md ? `Jornada ${md.matchday_number}` : 'Jornada')}
-                                {md?.leg === 'away' ? ' · volta' : md ? ' · ida' : ''}
+                                {!isTournament && (md?.leg === 'away' ? ' · volta' : md ? ' · ida' : '')}
                               </span>
                             </div>
                             <div className="font-medium text-sm">
@@ -770,14 +798,44 @@ export default function ClubLeagueView({
                             {!isOrganizer &&
                               isTournament &&
                               myTeam &&
-                              captainTeamIds.has(myTeam.id) &&
-                              !revealed && (
+                              captainTeamIds.has(myTeam.id) && (
                               <button
                                 type="button"
                                 onClick={() => setLineupCtx({ confrontation: c, team: myTeam })}
                                 className="text-sm px-3 py-1.5 bg-emerald-600 text-white rounded-lg"
                               >
                                 Nomear duplas
+                              </button>
+                            )}
+                            {isOrganizer && isTournament && homeTeam && (
+                              <button
+                                type="button"
+                                onClick={() => setLineupCtx({ confrontation: c, team: homeTeam })}
+                                className="text-sm px-3 py-1.5 border rounded-lg"
+                              >
+                                Duplas {homeTeam.name}
+                              </button>
+                            )}
+                            {isOrganizer && isTournament && awayTeam && (
+                              <button
+                                type="button"
+                                onClick={() => setLineupCtx({ confrontation: c, team: awayTeam })}
+                                className="text-sm px-3 py-1.5 border rounded-lg"
+                              >
+                                Duplas {awayTeam.name}
+                              </button>
+                            )}
+                            {!isOrganizer &&
+                              isTournament &&
+                              c.status === 'completed' &&
+                              c.winner_team_id &&
+                              captainTeamIds.has(c.winner_team_id) && (
+                              <button
+                                type="button"
+                                onClick={() => setResultsCtx(c)}
+                                className="text-sm px-3 py-1.5 bg-emerald-600 text-white rounded-lg"
+                              >
+                                Escolher joker
                               </button>
                             )}
                             {isOrganizer && (
@@ -822,7 +880,7 @@ export default function ClubLeagueView({
                     <h3 className="font-semibold">
                       {md.label || `Jornada ${md.matchday_number}`}
                       <span className="ml-2 text-xs font-normal text-gray-500">
-                        {md.leg === 'away' ? 'volta' : 'ida'}
+                        {isTournament ? '' : md.leg === 'away' ? 'volta' : 'ida'}
                       </span>
                     </h3>
                     {!isOrganizer && (
@@ -832,7 +890,7 @@ export default function ClubLeagueView({
                       </span>
                     )}
                   </div>
-                  {isOrganizer && (
+                  {isOrganizer && !isTournament && (
                     <div className="flex flex-wrap items-end gap-2 text-sm">
                       <div className="min-w-[11rem] w-56">
                         <MiniMonthDatePicker
@@ -919,7 +977,7 @@ export default function ClubLeagueView({
                                 Ver lineup fora
                               </button>
                             )}
-                            {!isOrganizer && isTournament && !revealed && home && captainTeamIds.has(home.id) && (
+                            {!isOrganizer && isTournament && home && captainTeamIds.has(home.id) && (
                               <button
                                 type="button"
                                 onClick={() => setLineupCtx({ confrontation: c, team: home })}
@@ -928,13 +986,44 @@ export default function ClubLeagueView({
                                 Nomear duplas
                               </button>
                             )}
-                            {!isOrganizer && isTournament && !revealed && away && captainTeamIds.has(away.id) && (
+                            {!isOrganizer && isTournament && away && captainTeamIds.has(away.id) && (
                               <button
                                 type="button"
                                 onClick={() => setLineupCtx({ confrontation: c, team: away })}
                                 className="text-sm px-3 py-1.5 bg-emerald-600 text-white rounded-lg"
                               >
                                 Nomear duplas
+                              </button>
+                            )}
+                            {isOrganizer && isTournament && home && (
+                              <button
+                                type="button"
+                                onClick={() => setLineupCtx({ confrontation: c, team: home })}
+                                className="text-sm px-3 py-1.5 border rounded-lg"
+                              >
+                                Duplas {home.name}
+                              </button>
+                            )}
+                            {isOrganizer && isTournament && away && (
+                              <button
+                                type="button"
+                                onClick={() => setLineupCtx({ confrontation: c, team: away })}
+                                className="text-sm px-3 py-1.5 border rounded-lg"
+                              >
+                                Duplas {away.name}
+                              </button>
+                            )}
+                            {!isOrganizer &&
+                              isTournament &&
+                              c.status === 'completed' &&
+                              c.winner_team_id &&
+                              captainTeamIds.has(c.winner_team_id) && (
+                              <button
+                                type="button"
+                                onClick={() => setResultsCtx(c)}
+                                className="text-sm px-3 py-1.5 bg-emerald-600 text-white rounded-lg"
+                              >
+                                Escolher joker
                               </button>
                             )}
                             {isOrganizer && (
@@ -973,14 +1062,16 @@ export default function ClubLeagueView({
             <Trophy className="w-5 h-5 text-amber-500" />
             <h3 className="font-semibold">Classificação</h3>
             <span className="text-xs text-gray-500">
-              Vitória 3 pts · Derrota 1 pt · Desempate: H2H → V → Diff sets → Sets ganhos
+              {isTournament
+                ? 'Ganha a jornada quem vencer mais duplas. Vitória 3 pts · Derrota 1 pt. Empate fica registado, sem vencedor.'
+                : 'Vitória 3 pts · Derrota 1 pt · Desempate: H2H → V → Diff sets → Sets ganhos'}
             </span>
           </div>
           <table className="w-full text-sm">
             <thead className="bg-gray-50 text-left text-xs text-gray-500">
               <tr>
                 <th className="px-3 py-2">#</th>
-                <th className="px-3 py-2">Clube</th>
+                <th className="px-3 py-2">{isTournament ? 'Equipa' : 'Clube'}</th>
                 <th className="px-3 py-2 text-center">J</th>
                 <th className="px-3 py-2 text-center">V</th>
                 <th className="px-3 py-2 text-center">D</th>
@@ -1019,19 +1110,35 @@ export default function ClubLeagueView({
       )}
 
       {showScheduleModal && (
-        <ClubLeagueScheduleModal
-          tournament={tournament}
-          teams={teams}
-          categoryId={selectedCategory}
-          existingMatchdays={matchdays}
-          existingConfrontations={confrontations}
-          onClose={() => setShowScheduleModal(false)}
-          onSuccess={() => {
-            setShowScheduleModal(false);
-            setTab('calendar');
-            load();
-          }}
-        />
+        isTournament ? (
+          <ClubTournamentScheduleModal
+            tournament={tournament}
+            teams={teams}
+            categoryId={selectedCategory}
+            existingMatchdays={matchdays}
+            existingConfrontations={confrontations}
+            onClose={() => setShowScheduleModal(false)}
+            onSuccess={() => {
+              setShowScheduleModal(false);
+              setTab('calendar');
+              load();
+            }}
+          />
+        ) : (
+          <ClubLeagueScheduleModal
+            tournament={tournament}
+            teams={teams}
+            categoryId={selectedCategory}
+            existingMatchdays={matchdays}
+            existingConfrontations={confrontations}
+            onClose={() => setShowScheduleModal(false)}
+            onSuccess={() => {
+              setShowScheduleModal(false);
+              setTab('calendar');
+              load();
+            }}
+          />
+        )
       )}
 
       {showAdd && (
@@ -1063,29 +1170,70 @@ export default function ClubLeagueView({
       )}
 
       {lineupCtx && (
-        <ClubLeagueLineupModal
-          confrontation={lineupCtx.confrontation}
-          team={lineupCtx.team}
-          isOrganizer={isOrganizer}
-          onClose={() => setLineupCtx(null)}
-          onSuccess={() => {
-            setLineupCtx(null);
-            load();
-          }}
-        />
+        isTournament ? (
+          <ClubTournamentLineupModal
+            confrontation={lineupCtx.confrontation}
+            team={lineupCtx.team}
+            courts={tournament.number_of_courts || 1}
+            teams={teams}
+            matchdayLabel={
+              matchdays.find((md) => md.id === lineupCtx.confrontation.matchday_id)?.label
+              || `Jornada ${matchdays.find((md) => md.id === lineupCtx.confrontation.matchday_id)?.matchday_number || ''}`.trim()
+            }
+            isOrganizer={isOrganizer}
+            onClose={() => setLineupCtx(null)}
+            onSuccess={() => {
+              setLineupCtx(null);
+              load();
+            }}
+          />
+        ) : (
+          <ClubLeagueLineupModal
+            confrontation={lineupCtx.confrontation}
+            team={lineupCtx.team}
+            isOrganizer={isOrganizer}
+            onClose={() => setLineupCtx(null)}
+            onSuccess={() => {
+              setLineupCtx(null);
+              load();
+            }}
+          />
+        )
       )}
 
       {resultsCtx && (
-        <ClubLeagueResultsModal
-          confrontation={resultsCtx}
-          homeTeam={resultsCtx.home_team_id ? teamById.get(resultsCtx.home_team_id) : null}
-          awayTeam={resultsCtx.away_team_id ? teamById.get(resultsCtx.away_team_id) : null}
-          onClose={() => setResultsCtx(null)}
-          onSuccess={() => {
-            setResultsCtx(null);
-            load();
-          }}
-        />
+        isTournament ? (
+          <ClubTournamentResultsModal
+            confrontation={resultsCtx}
+            homeTeam={resultsCtx.home_team_id ? teamById.get(resultsCtx.home_team_id) : null}
+            awayTeam={resultsCtx.away_team_id ? teamById.get(resultsCtx.away_team_id) : null}
+            teams={teams}
+            canSaveResults={isOrganizer}
+            nextMatchdayId={
+              matchdays.find((md) => md.matchday_number === ((matchdays.find((item) => item.id === resultsCtx.matchday_id)?.matchday_number || 0) + 1))?.id || null
+            }
+            canAssignJoker={
+              isOrganizer ||
+              (!!resultsCtx.winner_team_id && captainTeamIds.has(resultsCtx.winner_team_id))
+            }
+            onClose={() => setResultsCtx(null)}
+            onSuccess={() => {
+              setResultsCtx(null);
+              load();
+            }}
+          />
+        ) : (
+          <ClubLeagueResultsModal
+            confrontation={resultsCtx}
+            homeTeam={resultsCtx.home_team_id ? teamById.get(resultsCtx.home_team_id) : null}
+            awayTeam={resultsCtx.away_team_id ? teamById.get(resultsCtx.away_team_id) : null}
+            onClose={() => setResultsCtx(null)}
+            onSuccess={() => {
+              setResultsCtx(null);
+              load();
+            }}
+          />
+        )
       )}
     </div>
   );

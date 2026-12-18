@@ -405,7 +405,7 @@ export default function EditClubLeagueTeamModal({
               <div>
                 <h3 className="font-medium">Capitão</h3>
                 <p className="text-sm text-gray-600 leading-relaxed">
-                  Depois das inscrições, escolhe o jogador que vai nomear as 3 duplas de cada jornada.
+                  Depois das inscrições, escolhe o jogador que vai nomear as duplas de cada jornada.
                 </p>
               </div>
               {players.filter(p => p.id).length === 0 ? (

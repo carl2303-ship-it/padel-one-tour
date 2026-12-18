@@ -399,7 +399,7 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
     const isLadderFmt = formData.format === 'ladder';
     const isClubLeagueFmt = isClubEngineFormat(formData.format);
     const isClubTournamentFmt = isClubTournamentFormat(formData.format);
-    const clubMaxPlayers = Math.min(99, Math.max(6, Number(formData.club_max_players_per_team) || 12));
+    const clubMaxPlayers = Math.min(99, Math.max(2, Number(formData.club_max_players_per_team) || 12));
     const todayIso = new Date().toISOString().slice(0, 10);
     const startDateVal = isClubLeagueFmt ? (formData.start_date || todayIso) : formData.start_date;
     const endDateVal = isClubLeagueFmt ? (formData.end_date || todayIso) : formData.end_date;
@@ -470,11 +470,13 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
         daily_start_time: startTimeVal,
         daily_end_time: endTimeVal,
         daily_schedules: needsTimes && dailySchedules.length > 0 ? dailySchedules : null,
-        number_of_courts: isLadderFmt || isClubLeagueFmt
-          ? 1
-          : effectiveCourtNames.length > 0
-            ? effectiveCourtNames.length
-            : formData.number_of_courts,
+        number_of_courts: isClubTournamentFmt
+          ? Math.min(12, Math.max(1, Number(formData.number_of_courts) || 1))
+          : isLadderFmt || isClubLeagueFmt
+            ? 1
+            : effectiveCourtNames.length > 0
+              ? effectiveCourtNames.length
+              : formData.number_of_courts,
         status: formData.status,
         member_price: formData.member_price || null,
         non_member_price: formData.non_member_price || null,
@@ -738,18 +740,39 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
                 </label>
                 <input
                   type="number"
-                  min={6}
+                  min={2}
                   max={99}
                   value={formData.club_max_players_per_team}
                   onChange={(e) =>
                     setFormData({
                       ...formData,
-                      club_max_players_per_team: Math.min(99, Math.max(6, parseInt(e.target.value, 10) || 6)),
+                      club_max_players_per_team: Math.min(99, Math.max(2, parseInt(e.target.value, 10) || 2)),
                     })
                   }
                   className="w-32 px-3 py-2 border border-gray-300 rounded-lg text-base"
                 />
                 <p className="text-sm text-gray-600 mt-1">{t.tournament.clubTournamentMaxPlayersHelp}</p>
+              </div>
+              <div>
+                <label className="block text-base font-medium text-gray-700 mb-1">
+                  Campos disponíveis
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={12}
+                  value={formData.number_of_courts}
+                  onChange={(e) =>
+                    setFormData({
+                      ...formData,
+                      number_of_courts: Math.min(12, Math.max(1, parseInt(e.target.value, 10) || 1)),
+                    })
+                  }
+                  className="w-32 px-3 py-3 border border-gray-300 rounded-lg text-lg"
+                />
+                <p className="text-base text-gray-600 mt-1 leading-relaxed">
+                  Em cada jornada jogam ao mesmo tempo tantas duplas quantos os campos, sem passar os pares que cada equipa consegue formar.
+                </p>
               </div>
             </div>
           )}
