@@ -353,10 +353,11 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
 
     const session = (await supabase.auth.getSession()).data.session;
     const chosenTeam = teamId || selectedClubTeamId;
-    if (session && chosenTeam) {
+    if ((session || phone) && chosenTeam) {
       const { error: joinError } = await supabase.rpc('register_club_tournament_player', {
         p_tournament_id: tournament.id,
         p_team_id: chosenTeam,
+        ...(session ? {} : { p_phone: phone }),
       });
       if (!joinError) {
         const teams = await loadClubTournamentTeams();
@@ -730,6 +731,12 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
       checkMembership(existingAccount.phone_number);
     }
     setStep('register');
+    if (isClubTournamentFormat(tournament.format)) {
+      void loadClubTournamentTeams();
+      if (existingAccount) {
+        void resumeClubTournamentSignup(existingAccount.phone_number, existingAccount.id);
+      }
+    }
   };
 
   const lookupPartnerByPhone = async (phone: string) => {
@@ -890,13 +897,6 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
         }
         if (chosen.spots_left <= 0) {
           setError(clubTeamFullMessage(teams, chosen.team_name));
-          setLoading(false);
-          return;
-        }
-        const sessionNow = (await supabase.auth.getSession()).data.session;
-        if (!sessionNow && existingAccount) {
-          setError(t.clubTournament.needLogin);
-          setStep('login');
           setLoading(false);
           return;
         }
@@ -1102,30 +1102,6 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
         setNewAccountCredentials(credentials);
       }
 
-      if (isClubTournamentFormat(tournament.format)) {
-        const sessionAfterAccount = (await supabase.auth.getSession()).data.session;
-        if (!sessionAfterAccount) {
-          const loginEmail = player1Result.email || formData.player1Email || `${normalizePhone(formData.player1Phone).replace(/\D/g, '')}@temp.player.com`;
-          const loginPasswordForNew = player1Result.password;
-          if (loginPasswordForNew) {
-            const { error: signErr } = await supabase.auth.signInWithPassword({
-              email: loginEmail,
-              password: loginPasswordForNew,
-            });
-            if (signErr) {
-              setError(t.clubTournament.needLogin);
-              setLoading(false);
-              return;
-            }
-          } else {
-            setError(t.clubTournament.needLogin);
-            setStep('login');
-            setLoading(false);
-            return;
-          }
-        }
-      }
-
       const registrationFee = getRegistrationFee();
       const willPayAtClub = canPayAtClub && (payAtClubSelected || !canPayOnline);
 
@@ -1217,9 +1193,11 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
         }
 
         if (isClubTournamentFormat(tournament.format)) {
+          const sessionForJoin = (await supabase.auth.getSession()).data.session;
           const { error: joinError } = await supabase.rpc('register_club_tournament_player', {
             p_tournament_id: tournament.id,
             p_team_id: selectedClubTeamId,
+            ...(sessionForJoin ? {} : { p_phone: formData.player1Phone }),
           });
           if (joinError) {
             if (insertedPlayerId) {
@@ -1233,6 +1211,12 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
             }
             if (raw.includes('already_registered')) {
               throw new Error(t.clubTournament.alreadyOnTeam);
+            }
+            if (raw.includes('need_account')) {
+              throw new Error(t.clubTournament.needAccount);
+            }
+            if (raw.includes('registration_closed')) {
+              throw new Error(t.clubTournament.registrationClosed);
             }
             throw new Error(raw || t.registration.error);
           }
@@ -1779,14 +1763,14 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
           </div>
         </div>
 
-        {!isClubTournamentFormat(tournament.format) && (
         <button
           onClick={handleSkipLogin}
-          className="w-full px-6 py-3 border-2 border-gray-200 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors font-medium"
+          className={`w-full px-6 border-2 border-gray-200 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors font-medium ${
+            isClubTournamentFormat(tournament.format) ? 'py-4 text-lg' : 'py-3'
+          }`}
         >
           {t.registration.continueWithoutLogin}
         </button>
-        )}
 
         <button
           onClick={() => {
