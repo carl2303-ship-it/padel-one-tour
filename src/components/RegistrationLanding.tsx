@@ -20,6 +20,8 @@ import {
   findTeamsUsingPhones,
 } from '../lib/teamRegistrationGuards';
 import { Trophy, Calendar, Users, MapPin, Clock, CheckCircle, CreditCard, User, LogIn, ArrowRight, Phone, ChevronDown } from 'lucide-react';
+import ClubTournamentRegistration from './ClubTournamentRegistration';
+import { isClubTournamentFormat } from '../lib/clubFormats';
 
 const sendWelcomeEmail = async (
   playerEmail: string,
@@ -197,6 +199,9 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
     if (fmt === 'round_robin' && tournament.round_robin_type === 'individual') {
       return true;
     }
+    if (isClubTournamentFormat(fmt)) {
+      return true;
+    }
     return false;
   };
 
@@ -236,10 +241,22 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
           setLoggedInPlayer(account);
           checkMembership(normalized);
           setStep('register');
+          void resumeClubTournamentTeamChoice(normalized, account.id);
         } else {
           setStep('no_account');
         }
       })();
+    }
+
+    if (params.get('payment') === 'success' && isClubTournamentFormat(tournament.format)) {
+      let tries = 0;
+      const poll = async () => {
+        tries += 1;
+        const phone = params.get('phone');
+        await resumeClubTournamentTeamChoice(phone, null);
+        if (tries < 8) window.setTimeout(() => { void poll(); }, 1500);
+      };
+      void poll();
     }
   }, [tournament.id]);
 
@@ -258,6 +275,41 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
       setFormData((prev) => ({ ...prev, categoryId: categories[0].id }));
     }
   }, [categories, formData.categoryId]);
+
+  const resumeClubTournamentTeamChoice = async (phone?: string | null, accountId?: string | null) => {
+    if (!isClubTournamentFormat(tournament.format)) return;
+    if (!phone && !accountId && !user?.id) return;
+
+    let enrolled = false;
+    if (accountId) {
+      const { data } = await supabase
+        .from('players')
+        .select('id')
+        .eq('tournament_id', tournament.id)
+        .eq('player_account_id', accountId)
+        .limit(1);
+      enrolled = !!(data && data.length > 0);
+    }
+    if (!enrolled && user?.id) {
+      const { data } = await supabase
+        .from('players')
+        .select('id')
+        .eq('tournament_id', tournament.id)
+        .eq('user_id', user.id)
+        .limit(1);
+      enrolled = !!(data && data.length > 0);
+    }
+    if (!enrolled && phone) {
+      const { data } = await supabase
+        .from('players')
+        .select('id, phone_number')
+        .eq('tournament_id', tournament.id);
+      enrolled = (data || []).some((row: { phone_number?: string | null }) =>
+        row.phone_number && (phonesEqual(row.phone_number, phone) || normalizePhoneKey(row.phone_number) === normalizePhoneKey(phone))
+      );
+    }
+    if (enrolled) setSuccess(true);
+  };
 
   const checkLoggedInPlayer = async () => {
     if (!user) return;
@@ -280,15 +332,19 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
       }));
       checkMembership(playerAccount.phone_number);
       setStep('register');
+      await resumeClubTournamentTeamChoice(playerAccount.phone_number, playerAccount.id);
     }
   };
 
   const fetchCategoryTeams = async (categoryId: string) => {
     const category = categories.find(c => c.id === categoryId);
-    const isCategoryIndividual = category?.format === 'crossed_playoffs_teams' 
+    const isCategoryIndividual = isClubTournamentFormat(tournament.format)
+      ? true
+      : category?.format === 'crossed_playoffs_teams'
       ? false // Formato de equipas
       : (category?.format === 'individual_groups_knockout' ||
       category?.format === 'mixed_american' ||
+      category?.format === 'club_tournament' ||
       (category?.format === 'round_robin' && tournament.round_robin_type === 'individual'));
 
     if (isCategoryIndividual) {
@@ -326,7 +382,8 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
   const fetchTeamsCount = async () => {
     const isIndividual = (tournament.format === 'round_robin' && tournament.round_robin_type === 'individual') ||
                          tournament.format === 'individual_groups_knockout' ||
-                         tournament.format === 'mixed_american';
+                         tournament.format === 'mixed_american' ||
+                         isClubTournamentFormat(tournament.format);
 
     if (isIndividual) {
       const { count } = await supabase
@@ -346,7 +403,8 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
   const fetchAllRegistered = async () => {
     const isIndividual = (tournament.format === 'round_robin' && tournament.round_robin_type === 'individual') ||
                          tournament.format === 'individual_groups_knockout' ||
-                         tournament.format === 'mixed_american';
+                         tournament.format === 'mixed_american' ||
+                         isClubTournamentFormat(tournament.format);
 
     if (isIndividual) {
       const { data } = await supabase
@@ -569,6 +627,7 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
       setLoggedInPlayer(existingAccount);
       checkMembership(existingAccount.phone_number);
       setStep('register');
+      await resumeClubTournamentTeamChoice(existingAccount.phone_number, existingAccount.id);
     } catch (err) {
       setLoginError('Erro ao fazer login');
     } finally {
@@ -824,6 +883,11 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
               normalizePhoneKey(p.phone_number) === normalizePhoneKey(p1Phone))
         );
         if (alreadyIn) {
+          if (isClubTournamentFormat(tournament.format)) {
+            setSuccess(true);
+            setLoading(false);
+            return;
+          }
           setError('Este jogador já está inscrito nesta categoria.');
           setLoading(false);
           return;
@@ -1136,6 +1200,25 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
 
   const spotsRemaining = getCategorySpotsRemaining();
   const isFull = isCategoryFull();
+
+  if (success && isClubTournamentFormat(tournament.format)) {
+    const handleClose = async () => {
+      if (pendingSignOut) {
+        await supabase.auth.signOut();
+      }
+      const redirectUrl = (tournament as any).registration_redirect_url || 'https://padel1.app';
+      window.location.href = redirectUrl;
+    };
+
+    return (
+      <ClubTournamentRegistration
+        tournament={tournament}
+        playerPhone={formData.player1Phone || loggedInPlayer?.phone_number || existingAccount?.phone_number || ''}
+        playerName={formData.player1Name || loggedInPlayer?.name || existingAccount?.name || ''}
+        onClose={handleClose}
+      />
+    );
+  }
 
   if (success) {
     const handleClose = async () => {

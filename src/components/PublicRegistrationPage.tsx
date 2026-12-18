@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { supabase, type Tournament } from '../lib/supabase';
 import RegistrationLanding from './RegistrationLanding';
 import SuperTeamRegistration from './SuperTeamRegistration';
-import ClubTournamentRegistration from './ClubTournamentRegistration';
 import { Trophy } from 'lucide-react';
 
 /**
@@ -129,10 +128,6 @@ export default function PublicRegistrationPage() {
         </div>
       </div>
     );
-  }
-
-  if (tournament.format === 'club_tournament') {
-    return <ClubTournamentRegistration tournament={tournament} onClose={handleClose} />;
   }
 
   return <RegistrationLanding tournament={tournament} onClose={handleClose} />;

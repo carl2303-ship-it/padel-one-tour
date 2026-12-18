@@ -7,7 +7,6 @@ import AddTeamModal from './components/AddTeamModal';
 import MatchModal from './components/MatchModal';
 import RegistrationLanding from './components/RegistrationLanding';
 import SuperTeamRegistration from './components/SuperTeamRegistration';
-import ClubTournamentRegistration from './components/ClubTournamentRegistration';
 import LanguageSelector from './components/LanguageSelector';
 import AuthForm from './components/AuthForm';
 import UserSettings from './components/UserSettings';
@@ -753,8 +752,6 @@ function App() {
                   </div>
                 </div>
               )
-              : selectedTournament.format === 'club_tournament'
-              ? <ClubTournamentRegistration tournament={selectedTournament} onClose={handleBack} />
               : <RegistrationLanding tournament={selectedTournament} onClose={handleBack} />
           )}
 

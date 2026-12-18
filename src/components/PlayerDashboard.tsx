@@ -1280,13 +1280,22 @@ export default function PlayerDashboard() {
                               )}
                             </div>
                           </div>
+                          <div className="ml-4 flex flex-col items-end gap-1">
+                          {tournament.format === 'club_tournament' && (
+                            <a
+                              href={`/?register=${tournament.id}`}
+                              className="px-3 py-1.5 text-sm text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-lg"
+                            >
+                              Escolher equipa
+                            </a>
+                          )}
                           <button
                             onClick={() =>
                               isClubEngineFormat(tournament.format)
                                 ? openClubLeagueView(tournament.id)
                                 : viewTournamentPlayers(tournament.id)
                             }
-                            className="ml-4 px-3 py-1.5 text-sm text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors inline-flex items-center gap-1"
+                            className="px-3 py-1.5 text-sm text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors inline-flex items-center gap-1"
                           >
                             {isClubEngineFormat(tournament.format) ? (
                               <>
@@ -1300,6 +1309,7 @@ export default function PlayerDashboard() {
                               </>
                             )}
                           </button>
+                          </div>
                         </div>
                       </div>
                     ))}
