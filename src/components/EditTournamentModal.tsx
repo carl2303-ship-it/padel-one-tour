@@ -10,6 +10,7 @@ import { parseClubIds } from '../lib/parseClubIds';
 import { geocodeAddress } from '../lib/geocoding';
 import { notifyTournamentPlayers } from '../lib/notifyTournament';
 import OrganizerVenuePicker, { clubIdsFromOrganizerVenues } from './OrganizerVenuePicker';
+import { isClubEngineFormat, isClubLeagueFormat, isClubTournamentFormat } from '../lib/clubFormats';
 
 type EditTournamentModalProps = {
   tournament: Tournament;
@@ -50,6 +51,7 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
     format: tournament.format || 'round_robin',
     round_robin_type: (tournament as any).round_robin_type || null,
     swiss_rounds: (tournament as any).swiss_rounds ?? 5,
+    club_max_players_per_team: (tournament as any).club_max_players_per_team ?? 12,
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -344,7 +346,7 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
     setError('');
     setLoading(true);
 
-    const isClubLeague = formData.format === 'club_league';
+    const isClubLeague = isClubEngineFormat(formData.format);
     const needsDates = !isClubLeague;
     const needsTimes = !isClubLeague && formData.format !== 'ladder';
 
@@ -395,7 +397,9 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
     }
 
     const isLadderFmt = formData.format === 'ladder';
-    const isClubLeagueFmt = formData.format === 'club_league';
+    const isClubLeagueFmt = isClubEngineFormat(formData.format);
+    const isClubTournamentFmt = isClubTournamentFormat(formData.format);
+    const clubMaxPlayers = Math.min(99, Math.max(6, Number(formData.club_max_players_per_team) || 12));
     const todayIso = new Date().toISOString().slice(0, 10);
     const startDateVal = isClubLeagueFmt ? (formData.start_date || todayIso) : formData.start_date;
     const endDateVal = isClubLeagueFmt ? (formData.end_date || todayIso) : formData.end_date;
@@ -476,10 +480,11 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
         non_member_price: formData.non_member_price || null,
         allow_club_payment: formData.allow_club_payment,
         has_dinner_option: formData.has_dinner_option,
-        visibility: formData.format === 'club_league' ? 'invite_only' : formData.visibility,
-        allow_public_registration: formData.format === 'club_league'
+        visibility: isClubLeagueFormat(formData.format) ? 'invite_only' : formData.visibility,
+        allow_public_registration: isClubLeagueFormat(formData.format)
           ? false
           : (formData.visibility === 'invite_only' ? false : formData.allow_public_registration),
+        club_max_players_per_team: isClubTournamentFmt ? clubMaxPlayers : ((tournament as any).club_max_players_per_team ?? null),
         registration_deadline: formData.registration_deadline ? new Date(formData.registration_deadline).toISOString() : null,
         registration_redirect_url: formData.registration_redirect_url || null,
         mixed_knockout: formData.mixed_knockout,
@@ -561,8 +566,8 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
     onClose();
   };
 
-  const needsDates = formData.format !== 'club_league';
-  const needsTimes = formData.format !== 'club_league' && formData.format !== 'ladder';
+  const needsDates = !isClubEngineFormat(formData.format);
+  const needsTimes = !isClubEngineFormat(formData.format) && formData.format !== 'ladder';
 
   return (
     <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
@@ -643,6 +648,10 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
                   setFormData({ ...formData, format: 'club_league', round_robin_type: null });
                   setDailySchedules([]);
                   setSelectedClubIds([]);
+                } else if (val === 'club_tournament') {
+                  setFormData({ ...formData, format: 'club_tournament', round_robin_type: null });
+                  setDailySchedules([]);
+                  setSelectedClubIds([]);
                 } else {
                   setFormData({ ...formData, format: val, round_robin_type: null });
                   setSelectedClubIds([]);
@@ -666,6 +675,7 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
                 <option value="crossed_playoffs_teams">{t.tournament.formatOption_crossed_playoffs_teams}</option>
                 <option value="super_teams">{t.tournament.formatOption_super_teams}</option>
                 <option value="club_league">{t.tournament.formatOption_club_league}</option>
+                <option value="club_tournament">{t.tournament.formatOption_club_tournament}</option>
                 <option value="ladder">{t.tournament.formatOption_ladder}</option>
               </optgroup>
             </select>
@@ -674,6 +684,33 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
           {formData.format === 'club_league' && (
             <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm px-3 py-2 rounded-lg">
               Liga de Clubes: inscrição só pelo organizador; o capitão submete a lineup na app Padel1 (secreta até 30 min antes do jogo); jogos ao melhor de 2 sets + Super TB.
+            </div>
+          )}
+
+          {formData.format === 'club_tournament' && (
+            <div className="space-y-3">
+              <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 text-base px-3 py-3 rounded-lg leading-relaxed">
+                {t.tournament.clubTournamentHelp}
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  {t.tournament.clubTournamentMaxPlayersLabel}
+                </label>
+                <input
+                  type="number"
+                  min={6}
+                  max={99}
+                  value={formData.club_max_players_per_team}
+                  onChange={(e) =>
+                    setFormData({
+                      ...formData,
+                      club_max_players_per_team: Math.min(99, Math.max(6, parseInt(e.target.value, 10) || 6)),
+                    })
+                  }
+                  className="w-32 px-3 py-2 border border-gray-300 rounded-lg text-base"
+                />
+                <p className="text-sm text-gray-600 mt-1">{t.tournament.clubTournamentMaxPlayersHelp}</p>
+              </div>
             </div>
           )}
 
@@ -740,6 +777,12 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
           {formData.format === 'club_league' && (
             <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-100 rounded-lg px-3 py-2">
               Na Liga de Clubes as datas e horários definem-se no calendário da liga (por jornada / jogo em casa), não aqui.
+            </p>
+          )}
+
+          {formData.format === 'club_tournament' && (
+            <p className="text-sm text-emerald-800 bg-emerald-50 border border-emerald-100 rounded-lg px-3 py-2">
+              {t.tournament.clubTournamentDatesHint}
             </p>
           )}
 
@@ -981,12 +1024,12 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
                   onChangeVenues={setSelectedVenueIds}
                   selectedCourtNames={selectedCourtNames}
                   onChangeCourts={setSelectedCourtNames}
-                  hideCourts={formData.format === 'club_league'}
+                  hideCourts={isClubEngineFormat(formData.format)}
                   selectOnly
                 />
               )}
 
-              {!isOrganizerHost && selectedClubId && clubCourts.length > 0 && formData.format !== 'club_league' && (
+              {!isOrganizerHost && selectedClubId && clubCourts.length > 0 && !isClubEngineFormat(formData.format) && (
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <label className="block text-sm font-medium text-gray-700">Campos do Torneio</label>
@@ -1043,7 +1086,7 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
                 </div>
               )}
 
-              {!isOrganizerHost && selectedClubId && clubCourts.length === 0 && formData.format !== 'club_league' && (
+              {!isOrganizerHost && selectedClubId && clubCourts.length === 0 && !isClubEngineFormat(formData.format) && (
                 <p className="text-sm text-amber-600 bg-amber-50 p-3 rounded-lg">
                   Este clube nao tem campos configurados. Configure os campos na gestao do clube.
                 </p>
@@ -1055,7 +1098,13 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
                 </p>
               )}
 
-              {!isOrganizerHost && !selectedClubId && formData.format !== 'club_league' && (
+              {!isOrganizerHost && selectedClubId && formData.format === 'club_tournament' && (
+                <p className="text-sm text-emerald-800 bg-emerald-50 p-3 rounded-lg">
+                  {t.tournament.clubTournamentVenueHint}
+                </p>
+              )}
+
+              {!isOrganizerHost && !selectedClubId && !isClubEngineFormat(formData.format) && (
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">
                     {(t.tournament as any).manualCourts || 'Campos do Torneio'} *

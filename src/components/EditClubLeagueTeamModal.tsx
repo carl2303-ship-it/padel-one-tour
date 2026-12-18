@@ -25,6 +25,8 @@ type TeamWithPlayers = ClubLeagueTeam & { club_league_players?: ClubLeaguePlayer
 
 type Props = {
   team: TeamWithPlayers;
+  variant?: 'league' | 'tournament';
+  maxPlayers?: number;
   onClose: () => void;
   onSuccess: () => void;
 };
@@ -38,7 +40,13 @@ const emptyPlayer = (captain = false): PlayerRow => ({
   playerAccountId: null,
 });
 
-export default function EditClubLeagueTeamModal({ team, onClose, onSuccess }: Props) {
+export default function EditClubLeagueTeamModal({
+  team,
+  variant = 'league',
+  maxPlayers,
+  onClose,
+  onSuccess,
+}: Props) {
   const [teamName, setTeamName] = useState(team.name);
   const [homeWeekday, setHomeWeekday] = useState<number | ''>(
     team.home_weekday != null ? team.home_weekday : ''
@@ -157,6 +165,10 @@ export default function EditClubLeagueTeamModal({ team, onClose, onSuccess }: Pr
       }
     }
     if (!players.some(p => p.isCaptain)) { setError('Selecione um capitão'); return; }
+    if (variant === 'tournament' && maxPlayers && players.length > maxPlayers) {
+      setError(`Máximo ${maxPlayers} jogadores por equipa`);
+      return;
+    }
 
     const phones = players.map(p => normalizePhone(p.phone));
     if (new Set(phones).size !== phones.length) {
@@ -279,7 +291,9 @@ export default function EditClubLeagueTeamModal({ team, onClose, onSuccess }: Pr
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
       <div className="bg-white rounded-xl shadow-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between p-4 border-b sticky top-0 bg-white z-10">
-          <h2 className="text-lg font-semibold">Editar clube — Liga de Clubes</h2>
+          <h2 className="text-lg font-semibold">
+            {variant === 'tournament' ? 'Editar equipa — Torneio Clubes' : 'Editar clube — Liga de Clubes'}
+          </h2>
           <button type="button" onClick={onClose} className="p-1 hover:bg-gray-100 rounded">
             <X className="w-5 h-5" />
           </button>

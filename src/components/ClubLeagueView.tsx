@@ -25,6 +25,8 @@ import {
   wallClockFromScheduled,
 } from '../lib/clubLeagueScheduler';
 import MiniMonthDatePicker from './MiniMonthDatePicker';
+import { useAuth } from '../lib/authContext';
+import { isClubTournamentFormat } from '../lib/clubFormats';
 
 type TeamWithPlayers = ClubLeagueTeam & { club_league_players: ClubLeaguePlayer[] };
 
@@ -160,6 +162,10 @@ export default function ClubLeagueView({
   isOrganizer = true,
   embedded = false,
 }: Props) {
+  const { user } = useAuth();
+  const isTournament = isClubTournamentFormat(tournament.format);
+  const maxPerTeam = tournament.club_max_players_per_team || 12;
+  const [captainTeamIds, setCaptainTeamIds] = useState<Set<string>>(new Set());
   const [tab, setTab] = useState<Tab>('teams');
   const [calendarMode, setCalendarMode] = useState<CalendarMode>('teams');
   const [calendarTeamId, setCalendarTeamId] = useState<string | null>(null);
@@ -252,6 +258,31 @@ export default function ClubLeagueView({
         }
       }
       setLineupSubmitted(submitted);
+
+      if (!isOrganizer && isTournament && user?.id) {
+        const { data: account } = await supabase
+          .from('player_accounts')
+          .select('id, phone_number')
+          .eq('user_id', user.id)
+          .maybeSingle();
+        const ids = new Set<string>();
+        for (const team of (teamsRes.data || []) as TeamWithPlayers[]) {
+          const roster = team.club_league_players || [];
+          const mine = roster.find(
+            (p) =>
+              p.is_captain &&
+              ((account?.id && p.player_account_id === account.id) ||
+                (account?.phone_number &&
+                  p.phone_number &&
+                  p.phone_number.replace(/\D/g, '').slice(-9) ===
+                    account.phone_number.replace(/\D/g, '').slice(-9)))
+          );
+          if (mine) ids.add(team.id);
+        }
+        setCaptainTeamIds(ids);
+      } else {
+        setCaptainTeamIds(new Set());
+      }
     } catch (err: unknown) {
       const msg =
         err && typeof err === 'object' && 'message' in err
@@ -263,7 +294,7 @@ export default function ClubLeagueView({
     } finally {
       setLoading(false);
     }
-  }, [tournament.id, selectedCategory]);
+  }, [tournament.id, selectedCategory, isOrganizer, isTournament, user?.id]);
 
   useEffect(() => {
     load();
@@ -471,7 +502,7 @@ export default function ClubLeagueView({
       <div className="bg-white rounded-xl shadow-lg p-3 flex flex-wrap gap-2 items-center">
         {(
           [
-            ['teams', Users, 'Clubes'],
+            ['teams', Users, isTournament ? 'Equipas' : 'Clubes'],
             ['calendar', Calendar, 'Calendário'],
             ['standings', ListOrdered, 'Classificação'],
           ] as const
@@ -497,7 +528,7 @@ export default function ClubLeagueView({
                 onClick={() => setShowAdd(true)}
                 className="flex items-center gap-1 px-3 py-1.5 text-sm bg-emerald-600 text-white rounded-lg"
               >
-                <Plus className="w-4 h-4" /> Inscrever clube
+                <Plus className="w-4 h-4" /> {isTournament ? 'Criar equipa' : 'Inscrever clube'}
               </button>
             )}
             <button
@@ -516,10 +547,16 @@ export default function ClubLeagueView({
       {tab === 'teams' && (
         <div className="bg-white rounded-xl shadow-lg p-4 space-y-3">
           <p className="text-sm text-gray-600">
-            {teams.length} clubes · pode inscrever só o capitão e completar o plantel depois (lineup exige 6)
+            {isTournament
+              ? `${teams.length} equipas · máximo ${maxPerTeam} jogadores por equipa · o capitão nomeia as 3 duplas`
+              : `${teams.length} clubes · pode inscrever só o capitão e completar o plantel depois (lineup exige 6)`}
           </p>
           {teams.length === 0 && (
-            <p className="text-gray-500 text-sm">Ainda sem clubes. O organizador faz as inscrições.</p>
+            <p className="text-gray-500 text-sm">
+              {isTournament
+                ? 'Ainda sem equipas. Cria as duas equipas e nomeia o capitão de cada uma. Depois os jogadores inscrevem-se pelo link público.'
+                : 'Ainda sem clubes. O organizador faz as inscrições.'}
+            </p>
           )}
           {teams.map(team => {
             const roster = [...(team.club_league_players || [])].sort(
@@ -531,7 +568,10 @@ export default function ClubLeagueView({
                   <div>
                     <h3 className="font-semibold">{team.name}</h3>
                     <p className="text-xs text-gray-500">
-                      {roster.length} jogadores · Capitão:{' '}
+                      {isTournament
+                        ? `${roster.length}/${maxPerTeam} jogadores`
+                        : `${roster.length} jogadores`}{' '}
+                      · Capitão:{' '}
                       {roster.find(p => p.is_captain)?.name || '—'}
                     </p>
                     <p className="text-xs text-emerald-700 mt-0.5">
@@ -723,6 +763,19 @@ export default function ClubLeagueView({
                                 Ver lineup
                               </button>
                             )}
+                            {!isOrganizer &&
+                              isTournament &&
+                              myTeam &&
+                              captainTeamIds.has(myTeam.id) &&
+                              !revealed && (
+                              <button
+                                type="button"
+                                onClick={() => setLineupCtx({ confrontation: c, team: myTeam })}
+                                className="text-sm px-3 py-1.5 bg-emerald-600 text-white rounded-lg"
+                              >
+                                Nomear duplas
+                              </button>
+                            )}
                             {isOrganizer && (
                               <button
                                 type="button"
@@ -862,6 +915,24 @@ export default function ClubLeagueView({
                                 Ver lineup fora
                               </button>
                             )}
+                            {!isOrganizer && isTournament && !revealed && home && captainTeamIds.has(home.id) && (
+                              <button
+                                type="button"
+                                onClick={() => setLineupCtx({ confrontation: c, team: home })}
+                                className="text-sm px-3 py-1.5 bg-emerald-600 text-white rounded-lg"
+                              >
+                                Nomear duplas
+                              </button>
+                            )}
+                            {!isOrganizer && isTournament && !revealed && away && captainTeamIds.has(away.id) && (
+                              <button
+                                type="button"
+                                onClick={() => setLineupCtx({ confrontation: c, team: away })}
+                                className="text-sm px-3 py-1.5 bg-emerald-600 text-white rounded-lg"
+                              >
+                                Nomear duplas
+                              </button>
+                            )}
                             {isOrganizer && (
                               <button
                                 type="button"
@@ -964,6 +1035,8 @@ export default function ClubLeagueView({
           tournamentId={tournament.id}
           categories={categories.map(c => ({ id: c.id, name: c.name }))}
           selectedCategory={selectedCategory}
+          variant={isTournament ? 'tournament' : 'league'}
+          maxPlayers={isTournament ? maxPerTeam : undefined}
           onClose={() => setShowAdd(false)}
           onSuccess={() => {
             setShowAdd(false);
@@ -975,6 +1048,8 @@ export default function ClubLeagueView({
       {editingTeam && (
         <EditClubLeagueTeamModal
           team={editingTeam}
+          variant={isTournament ? 'tournament' : 'league'}
+          maxPlayers={isTournament ? maxPerTeam : undefined}
           onClose={() => setEditingTeam(null)}
           onSuccess={() => {
             setEditingTeam(null);

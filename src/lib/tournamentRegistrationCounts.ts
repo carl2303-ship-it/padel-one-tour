@@ -23,7 +23,7 @@ function countByTournamentId(rows: { tournament_id: string }[]): Record<string, 
 /**
  * Contagens para cards de lista / capacidade:
  * - individual / super_teams → jogadores
- * - club_league → clubes (equipas da liga)
+ * - club_league / club_tournament → clubes (equipas da liga)
  * - resto (equipas) → número de equipas (alinhado com max_teams)
  *
  * Usa poucas queries em batch (não 1 COUNT por torneio).
@@ -43,7 +43,7 @@ export async function fetchTournamentRegistrationCounts(
     counts[tournament.id] = 0;
     if (tournament.format === 'super_teams') {
       superIds.push(tournament.id);
-    } else if (tournament.format === 'club_league') {
+    } else if (tournament.format === 'club_league' || tournament.format === 'club_tournament') {
       clubLeagueIds.push(tournament.id);
     } else if (isIndividualTournament(tournament)) {
       individualIds.push(tournament.id);

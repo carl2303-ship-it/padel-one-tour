@@ -56,6 +56,7 @@ import EditSuperTeamModal from './EditSuperTeamModal';
 import AddSuperTeamModal from './AddSuperTeamModal';
 import LadderTournamentView from './LadderTournamentView';
 import ClubLeagueView from './ClubLeagueView';
+import { isClubEngineFormat } from '../lib/clubFormats';
 import InstagramPackModal from './InstagramPackModal';
 import TournamentPosterModal from './TournamentPosterModal';
 import SeedOrderModal from './SeedOrderModal';
@@ -1475,7 +1476,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
       setTeams([]);
       setMatches([]);
       setIndividualPlayers([]);
-    } else if (effectiveFormat === 'ladder' || effectiveFormat === 'club_league') {
+    } else if (effectiveFormat === 'ladder' || isClubEngineFormat(effectiveFormat)) {
       const [teamsResult, categoriesResult] = await Promise.all([
         effectiveFormat === 'ladder'
           ? supabase
@@ -7206,7 +7207,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
         </div>
       )}
 
-      {currentTournament.format === 'club_league' && (
+      {isClubEngineFormat(currentTournament.format) && (
         <div className="bg-white rounded-xl shadow-lg p-4 flex flex-wrap items-center gap-2">
           <button
             type="button"
@@ -7226,7 +7227,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
           onBack={onBack}
           embedded
         />
-      ) : currentTournament.format === 'club_league' ? (
+      ) : isClubEngineFormat(currentTournament.format) ? (
         <ClubLeagueView
           tournament={currentTournament}
           categories={categories}

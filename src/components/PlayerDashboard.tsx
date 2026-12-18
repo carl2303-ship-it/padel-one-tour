@@ -6,6 +6,7 @@ import { useI18n } from '../lib/i18nContext';
 import { usePushNotifications } from '../lib/usePushNotifications';
 import { normalizePhoneKey } from '../lib/phoneUtils';
 import ClubLeagueView from './ClubLeagueView';
+import { isClubEngineFormat } from '../lib/clubFormats';
 import {
   Calendar,
   Trophy,
@@ -385,7 +386,7 @@ export default function PlayerDashboard() {
     const today = new Date().toISOString().split('T')[0];
     const { data: openData } = await supabase
       .from('tournaments')
-      .select('id, name, start_date, end_date, status')
+      .select('id, name, start_date, end_date, status, format')
       .gte('end_date', today)
       .eq('status', 'active') // Apenas ativos, não rascunho
       .order('start_date', { ascending: true })
@@ -1281,16 +1282,16 @@ export default function PlayerDashboard() {
                           </div>
                           <button
                             onClick={() =>
-                              tournament.format === 'club_league'
+                              isClubEngineFormat(tournament.format)
                                 ? openClubLeagueView(tournament.id)
                                 : viewTournamentPlayers(tournament.id)
                             }
                             className="ml-4 px-3 py-1.5 text-sm text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors inline-flex items-center gap-1"
                           >
-                            {tournament.format === 'club_league' ? (
+                            {isClubEngineFormat(tournament.format) ? (
                               <>
                                 <Calendar className="w-4 h-4" />
-                                Ver liga
+                                {tournament.format === 'club_tournament' ? 'Ver torneio' : 'Ver liga'}
                               </>
                             ) : (
                               <>
@@ -1337,15 +1338,15 @@ export default function PlayerDashboard() {
                       <div className="ml-4">
                         <button
                           onClick={() =>
-                            tournament.format === 'club_league'
+                            isClubEngineFormat(tournament.format)
                               ? openClubLeagueView(tournament.id)
                               : viewTournamentStandings(tournament.id)
                           }
                           className="px-3 py-1.5 text-sm text-blue-600 hover:bg-blue-50 rounded-lg transition-colors flex items-center gap-1"
                         >
                           <Trophy className="w-4 h-4" />
-                          {tournament.format === 'club_league'
-                            ? 'Ver liga'
+                          {isClubEngineFormat(tournament.format)
+                            ? (tournament.format === 'club_tournament' ? 'Ver torneio' : 'Ver liga')
                             : t.playerDashboard.viewStandings}
                         </button>
                       </div>
@@ -1837,7 +1838,11 @@ export default function PlayerDashboard() {
             <div className="p-4 border-b bg-white flex items-center justify-between shrink-0">
               <div>
                 <h2 className="text-lg font-bold text-gray-900">{viewingClubLeague.tournament.name}</h2>
-                <p className="text-xs text-gray-500">Liga de Clubes — calendário e classificação</p>
+                <p className="text-xs text-gray-500">
+                  {viewingClubLeague.tournament.format === 'club_tournament'
+                    ? 'Torneio Clubes — calendário e classificação'
+                    : 'Liga de Clubes — calendário e classificação'}
+                </p>
               </div>
               <button
                 type="button"

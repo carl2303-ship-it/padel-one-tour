@@ -25,6 +25,8 @@ type Props = {
   tournamentId: string;
   categories: Category[];
   selectedCategory: string | null;
+  variant?: 'league' | 'tournament';
+  maxPlayers?: number;
   onClose: () => void;
   onSuccess: () => void;
 };
@@ -41,6 +43,8 @@ export default function AddClubLeagueTeamModal({
   tournamentId,
   categories,
   selectedCategory,
+  variant = 'league',
+  maxPlayers,
   onClose,
   onSuccess,
 }: Props) {
@@ -144,6 +148,10 @@ export default function AddClubLeagueTeamModal({
       }
     }
     if (!players.some(p => p.isCaptain)) { setError('Selecione um capitão'); return; }
+    if (variant === 'tournament' && maxPlayers && players.length > maxPlayers) {
+      setError(`Máximo ${maxPlayers} jogadores por equipa`);
+      return;
+    }
 
     const phones = players.map(p => normalizePhone(p.phone));
     if (new Set(phones).size !== phones.length) {
@@ -249,7 +257,9 @@ export default function AddClubLeagueTeamModal({
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
       <div className="bg-white rounded-xl shadow-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between p-4 border-b sticky top-0 bg-white">
-          <h2 className="text-lg font-semibold">Inscrever clube — Liga de Clubes</h2>
+          <h2 className="text-lg font-semibold">
+            {variant === 'tournament' ? 'Criar equipa — Torneio Clubes' : 'Inscrever clube — Liga de Clubes'}
+          </h2>
           <button type="button" onClick={onClose} className="p-1 hover:bg-gray-100 rounded">
             <X className="w-5 h-5" />
           </button>
