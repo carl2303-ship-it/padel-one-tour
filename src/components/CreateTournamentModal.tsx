@@ -452,7 +452,7 @@ export default function CreateTournamentModal({ onClose, onSuccess, isIndependen
         swiss_rounds: formData.format === 'swiss_teams'
           ? Math.min(9, Math.max(3, formData.swiss_rounds || 5))
           : null,
-        max_teams: 999,
+        max_teams: isClubTournamentFmt ? clubMaxPlayers * 2 : 999,
         number_of_courts: isLadderFmt || isClubLeagueFmt ? 1 : effectiveCourtNames.length,
         match_duration_minutes: 30,
         member_price: formData.member_price || null,
@@ -566,7 +566,7 @@ export default function CreateTournamentModal({ onClose, onSuccess, isIndependen
         name: t.tournament.clubTournamentCategoryName,
         format: 'club_tournament',
         number_of_groups: 0,
-        max_teams: 999,
+        max_teams: clubMaxPlayers * 2,
         knockout_stage: null,
         qualified_per_group: null,
         game_format: '2sets_stb',

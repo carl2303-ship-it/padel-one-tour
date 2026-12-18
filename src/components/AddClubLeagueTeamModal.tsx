@@ -48,6 +48,7 @@ export default function AddClubLeagueTeamModal({
   onClose,
   onSuccess,
 }: Props) {
+  const isTournament = variant === 'tournament';
   const [teamName, setTeamName] = useState('');
   const [categoryId, setCategoryId] = useState(selectedCategory || categories[0]?.id || '');
   const [homeWeekday, setHomeWeekday] = useState<number | ''>('');
@@ -133,6 +134,50 @@ export default function AddClubLeagueTeamModal({
   const handleSubmit = async () => {
     setError('');
     if (!teamName.trim()) { setError('Introduza o nome do clube/equipa'); return; }
+
+    if (isTournament) {
+      setLoading(true);
+      try {
+        const { count } = await supabase
+          .from('club_league_teams')
+          .select('*', { count: 'exact', head: true })
+          .eq('tournament_id', tournamentId);
+
+        const { data: team, error: teamError } = await supabase
+          .from('club_league_teams')
+          .insert({
+            tournament_id: tournamentId,
+            category_id: categoryId || null,
+            name: teamName.trim(),
+            registration_order: (count || 0) + 1,
+            home_weekday: null,
+            home_time: null,
+          })
+          .select()
+          .single();
+        if (teamError) throw teamError;
+
+        await supabase.from('club_league_standings').insert({
+          tournament_id: tournamentId,
+          category_id: categoryId || null,
+          team_id: team.id,
+        });
+
+        onSuccess();
+      } catch (err: unknown) {
+        const msg =
+          err && typeof err === 'object' && 'message' in err
+            ? String((err as { message: string }).message)
+            : err instanceof Error
+              ? err.message
+              : 'Erro ao guardar equipa';
+        setError(msg);
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
     if (!homeWeekday) { setError('Escolha o dia da semana dos jogos em casa'); return; }
     const homeTimeParsed = parseEuTime(homeTime);
     if (!homeTimeParsed) { setError('Hora dos jogos em casa inválida (usa HH:mm, ex: 20:00)'); return; }
@@ -148,7 +193,7 @@ export default function AddClubLeagueTeamModal({
       }
     }
     if (!players.some(p => p.isCaptain)) { setError('Selecione um capitão'); return; }
-    if (variant === 'tournament' && maxPlayers && players.length > maxPlayers) {
+    if (isTournament && maxPlayers && players.length > maxPlayers) {
       setError(`Máximo ${maxPlayers} jogadores por equipa`);
       return;
     }
@@ -258,7 +303,7 @@ export default function AddClubLeagueTeamModal({
       <div className="bg-white rounded-xl shadow-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between p-4 border-b sticky top-0 bg-white">
           <h2 className="text-lg font-semibold">
-            {variant === 'tournament' ? 'Criar equipa — Torneio Clubes' : 'Inscrever clube — Liga de Clubes'}
+            {isTournament ? 'Criar equipa — Torneio Clubes' : 'Inscrever clube — Liga de Clubes'}
           </h2>
           <button type="button" onClick={onClose} className="p-1 hover:bg-gray-100 rounded">
             <X className="w-5 h-5" />
@@ -271,16 +316,18 @@ export default function AddClubLeagueTeamModal({
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-sm font-medium mb-1">Nome do clube</label>
+            <div className={isTournament ? 'sm:col-span-2' : ''}>
+              <label className="block text-sm font-medium mb-1">
+                {isTournament ? 'Nome da equipa' : 'Nome do clube'}
+              </label>
               <input
                 value={teamName}
                 onChange={e => setTeamName(e.target.value)}
                 className="w-full border rounded-lg px-3 py-2"
-                placeholder="Ex: Padel Club Norte"
+                placeholder={isTournament ? 'Ex: Benfica' : 'Ex: Padel Club Norte'}
               />
             </div>
-            {categories.length > 0 && (
+            {!isTournament && categories.length > 0 && (
               <div>
                 <label className="block text-sm font-medium mb-1">Categoria</label>
                 <select
@@ -294,6 +341,8 @@ export default function AddClubLeagueTeamModal({
                 </select>
               </div>
             )}
+            {!isTournament && (
+            <>
             <div>
               <label className="block text-sm font-medium mb-1">Dia dos jogos em casa *</label>
               <select
@@ -325,8 +374,15 @@ export default function AddClubLeagueTeamModal({
                 Usado na geração do calendário: cada jogo em casa neste dia/hora.
               </p>
             </div>
+            </>
+            )}
           </div>
 
+          {isTournament ? (
+            <p className="text-sm text-gray-600 leading-relaxed">
+              Os jogadores escolhem esta equipa na inscrição. O capitão define-se depois, quando o plantel já estiver inscrito.
+            </p>
+          ) : (
           <div>
             <div className="flex items-center justify-between mb-2">
               <div>
@@ -420,6 +476,7 @@ export default function AddClubLeagueTeamModal({
               ))}
             </div>
           </div>
+          )}
         </div>
 
         <div className="flex justify-end gap-2 p-4 border-t sticky bottom-0 bg-white">

@@ -548,13 +548,15 @@ export default function ClubLeagueView({
         <div className="bg-white rounded-xl shadow-lg p-4 space-y-3">
           <p className="text-sm text-gray-600">
             {isTournament
-              ? `${teams.length} equipas · máximo ${maxPerTeam} jogadores por equipa · o capitão nomeia as 3 duplas`
+              ? isOrganizer
+                ? `${teams.length} equipas · máximo ${maxPerTeam} jogadores por equipa · depois das inscrições defines o capitão, que nomeia as 3 duplas`
+                : `${teams.length} equipas · máximo ${maxPerTeam} jogadores por equipa · o capitão nomeia as 3 duplas`
               : `${teams.length} clubes · pode inscrever só o capitão e completar o plantel depois (lineup exige 6)`}
           </p>
           {teams.length === 0 && (
             <p className="text-gray-500 text-sm">
               {isTournament
-                ? 'Ainda sem equipas. Cria as duas equipas e nomeia o capitão de cada uma. Depois os jogadores inscrevem-se pelo link público.'
+                ? 'Ainda sem equipas. Cria as equipas só com o nome. Os jogadores escolhem a equipa na inscrição. Depois defines o capitão de cada uma.'
                 : 'Ainda sem clubes. O organizador faz as inscrições.'}
             </p>
           )}
@@ -574,12 +576,14 @@ export default function ClubLeagueView({
                       · Capitão:{' '}
                       {roster.find(p => p.is_captain)?.name || '—'}
                     </p>
+                    {(!isTournament || (team.home_weekday != null && team.home_time)) && (
                     <p className="text-xs text-emerald-700 mt-0.5">
                       Casa:{' '}
                       {team.home_weekday != null && team.home_time
                         ? `${homeWeekdayLabel(team.home_weekday)} · ${String(team.home_time).slice(0, 5)}`
                         : 'dia/hora por definir'}
                     </p>
+                    )}
                   </div>
                   {isOrganizer && (
                     <div className="flex items-center gap-1">
@@ -587,7 +591,7 @@ export default function ClubLeagueView({
                         type="button"
                         onClick={() => setEditingTeam(team)}
                         className="text-blue-600 p-1 hover:bg-blue-50 rounded"
-                        title="Editar plantel"
+                        title={isTournament ? 'Editar equipa e capitão' : 'Editar plantel'}
                       >
                         <Pencil className="w-4 h-4" />
                       </button>

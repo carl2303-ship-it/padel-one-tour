@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { supabase, Tournament } from '../lib/supabase';
 import { fetchTournamentRegistrationCounts } from '../lib/tournamentRegistrationCounts';
+import { clubTournamentCapacity, isClubTournamentFormat } from '../lib/clubFormats';
 import { selectInChunks } from '../lib/selectInChunks';
 import { useI18n } from '../lib/i18nContext';
 import { useAuth } from '../lib/authContext';
@@ -491,7 +492,9 @@ export default function TournamentList({ onSelectTournament, onCreateTournament,
                     <Users className="w-3.5 h-3.5 sm:w-4 sm:h-4 flex-shrink-0" />
                     <span className="font-semibold text-blue-600">{registrationCounts[tournament.id] || 0}</span>
                     <span>/</span>
-                    <span>{categoryMaxTeams[tournament.id] || tournament.max_teams} inscritos</span>
+                    <span>{isClubTournamentFormat(tournament.format)
+                      ? clubTournamentCapacity(tournament.club_max_players_per_team)
+                      : (categoryMaxTeams[tournament.id] || tournament.max_teams)} inscritos</span>
                   </div>
                 </div>
               </button>

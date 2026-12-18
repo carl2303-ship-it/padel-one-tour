@@ -36,6 +36,7 @@ Deno.serve(async (req: Request) => {
       player2,
       existingTeamId,
       checkoutIdempotencyKey,
+      clubTeamId,
     } = await req.json();
 
     if (!tournamentId) {
@@ -241,7 +242,7 @@ Deno.serve(async (req: Request) => {
         ],
         mode: "payment",
         success_url: tournament.format === "club_tournament"
-          ? `${(/tour\.padel1\.app|padel-one-tour|localhost|127\.0\.0\.1/i.test(origin) ? origin : "https://tour.padel1.app").replace(/\/$/, "")}/?register=${tournamentId}&payment=success&phone=${encodeURIComponent(player1.phone || "")}&session_id={CHECKOUT_SESSION_ID}`
+          ? `${(/tour\.padel1\.app|padel-one-tour|localhost|127\.0\.0\.1/i.test(origin) ? origin : "https://tour.padel1.app").replace(/\/$/, "")}/?register=${tournamentId}&payment=success&phone=${encodeURIComponent(player1.phone || "")}&team=${encodeURIComponent(clubTeamId || "")}&session_id={CHECKOUT_SESSION_ID}`
           : `${successRedirectUrl}?payment=success&session_id={CHECKOUT_SESSION_ID}`,
         cancel_url: `${cancelBase}?payment=cancelled`,
         metadata: {
@@ -257,6 +258,7 @@ Deno.serve(async (req: Request) => {
           player2Phone: player2?.phone || "",
           organizerUserId,
           existingTeamId: existingTeamId || "",
+          clubTeamId: clubTeamId || "",
         },
       },
       checkoutIdempotencyKey ? { idempotencyKey: checkoutIdempotencyKey } : undefined,

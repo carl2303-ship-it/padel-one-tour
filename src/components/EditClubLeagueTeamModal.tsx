@@ -47,6 +47,7 @@ export default function EditClubLeagueTeamModal({
   onClose,
   onSuccess,
 }: Props) {
+  const isTournament = variant === 'tournament';
   const [teamName, setTeamName] = useState(team.name);
   const [homeWeekday, setHomeWeekday] = useState<number | ''>(
     team.home_weekday != null ? team.home_weekday : ''
@@ -57,7 +58,7 @@ export default function EditClubLeagueTeamModal({
   const [players, setPlayers] = useState<PlayerRow[]>(() => {
     const roster = [...(team.club_league_players || [])].sort((a, b) => a.player_order - b.player_order);
     if (roster.length === 0) {
-      return [emptyPlayer(true)];
+      return isTournament ? [] : [emptyPlayer(true)];
     }
     return roster.map(p => ({
       id: p.id,
@@ -150,6 +151,56 @@ export default function EditClubLeagueTeamModal({
   const handleSubmit = async () => {
     setError('');
     if (!teamName.trim()) { setError('Introduza o nome do clube/equipa'); return; }
+
+    if (isTournament) {
+      setLoading(true);
+      try {
+        const { error: teamError } = await supabase
+          .from('club_league_teams')
+          .update({
+            name: teamName.trim(),
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', team.id);
+        if (teamError) throw teamError;
+
+        const roster = players.filter(p => p.id);
+        const captain = roster.find(p => p.isCaptain);
+        await supabase
+          .from('club_league_teams')
+          .update({ captain_player_id: null })
+          .eq('id', team.id);
+
+        for (const p of roster) {
+          const { error: upError } = await supabase
+            .from('club_league_players')
+            .update({ is_captain: !!captain && p.id === captain.id })
+            .eq('id', p.id!);
+          if (upError) throw upError;
+        }
+
+        if (captain?.id) {
+          await supabase
+            .from('club_league_teams')
+            .update({ captain_player_id: captain.id })
+            .eq('id', team.id);
+        }
+
+        onSuccess();
+      } catch (err: unknown) {
+        const msg =
+          err && typeof err === 'object' && 'message' in err
+            ? String((err as { message: string }).message)
+            : err instanceof Error
+              ? err.message
+              : 'Erro ao guardar equipa';
+        setError(msg);
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
     if (!homeWeekday) { setError('Escolha o dia da semana dos jogos em casa'); return; }
     const homeTimeParsed = parseEuTime(homeTime);
     if (!homeTimeParsed) { setError('Hora dos jogos em casa inválida (usa HH:mm, ex: 20:00)'); return; }
@@ -165,7 +216,7 @@ export default function EditClubLeagueTeamModal({
       }
     }
     if (!players.some(p => p.isCaptain)) { setError('Selecione um capitão'); return; }
-    if (variant === 'tournament' && maxPlayers && players.length > maxPlayers) {
+    if (isTournament && maxPlayers && players.length > maxPlayers) {
       setError(`Máximo ${maxPlayers} jogadores por equipa`);
       return;
     }
@@ -292,7 +343,7 @@ export default function EditClubLeagueTeamModal({
       <div className="bg-white rounded-xl shadow-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between p-4 border-b sticky top-0 bg-white z-10">
           <h2 className="text-lg font-semibold">
-            {variant === 'tournament' ? 'Editar equipa — Torneio Clubes' : 'Editar clube — Liga de Clubes'}
+            {isTournament ? 'Editar equipa — Torneio Clubes' : 'Editar clube — Liga de Clubes'}
           </h2>
           <button type="button" onClick={onClose} className="p-1 hover:bg-gray-100 rounded">
             <X className="w-5 h-5" />
@@ -306,13 +357,17 @@ export default function EditClubLeagueTeamModal({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="sm:col-span-2">
-              <label className="block text-sm font-medium mb-1">Nome do clube</label>
+              <label className="block text-sm font-medium mb-1">
+                {isTournament ? 'Nome da equipa' : 'Nome do clube'}
+              </label>
               <input
                 value={teamName}
                 onChange={e => setTeamName(e.target.value)}
                 className="w-full border rounded-lg px-3 py-2"
               />
             </div>
+            {!isTournament && (
+            <>
             <div>
               <label className="block text-sm font-medium mb-1">Dia dos jogos em casa *</label>
               <select
@@ -341,8 +396,41 @@ export default function EditClubLeagueTeamModal({
                 className="w-full border rounded-lg px-3 py-2 font-mono"
               />
             </div>
+            </>
+            )}
           </div>
 
+          {isTournament ? (
+            <div className="space-y-3">
+              <div>
+                <h3 className="font-medium">Capitão</h3>
+                <p className="text-sm text-gray-600 leading-relaxed">
+                  Depois das inscrições, escolhe o jogador que vai nomear as 3 duplas de cada jornada.
+                </p>
+              </div>
+              {players.filter(p => p.id).length === 0 ? (
+                <p className="text-sm text-gray-500">Ainda não há jogadores inscritos nesta equipa.</p>
+              ) : (
+                <div className="space-y-2">
+                  {players.filter(p => p.id).map(p => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => updatePlayer(players.findIndex(row => row.id === p.id), 'isCaptain', true)}
+                      className={`w-full text-left border rounded-lg px-3 py-3 flex items-center justify-between ${
+                        p.isCaptain ? 'border-amber-400 bg-amber-50' : 'border-gray-200'
+                      }`}
+                    >
+                      <span className="text-base font-medium text-gray-900">{p.name}</span>
+                      <span className={`text-sm ${p.isCaptain ? 'text-amber-800 font-semibold' : 'text-gray-500'}`}>
+                        {p.isCaptain ? 'Capitão' : 'Definir capitão'}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
           <div>
             <div className="flex items-center justify-between mb-2">
               <div>
@@ -443,6 +531,7 @@ export default function EditClubLeagueTeamModal({
               ))}
             </div>
           </div>
+          )}
         </div>
 
         <div className="flex justify-end gap-2 p-4 border-t sticky bottom-0 bg-white">

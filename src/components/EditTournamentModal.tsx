@@ -525,7 +525,7 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
       if (existingCategories && existingCategories.length > 0) {
         const { error: categoryUpdateError } = await supabase
           .from('tournament_categories')
-          .update({ name: categoryName, format: 'club_tournament' })
+          .update({ name: categoryName, format: 'club_tournament', max_teams: clubMaxPlayers * 2 })
           .eq('tournament_id', tournament.id);
         if (categoryUpdateError) {
           setError(categoryUpdateError.message);
@@ -538,7 +538,7 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
           name: categoryName,
           format: 'club_tournament',
           number_of_groups: 0,
-          max_teams: 999,
+          max_teams: clubMaxPlayers * 2,
           knockout_stage: null,
           qualified_per_group: null,
           game_format: '2sets_stb',

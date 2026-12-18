@@ -1286,7 +1286,7 @@ export default function PlayerDashboard() {
                               href={`/?register=${tournament.id}`}
                               className="px-3 py-1.5 text-sm text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-lg"
                             >
-                              Escolher equipa
+                              Inscrição
                             </a>
                           )}
                           <button

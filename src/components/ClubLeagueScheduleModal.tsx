@@ -138,16 +138,19 @@ export default function ClubLeagueScheduleModal({
     setError('');
   };
 
+  const requireHomeSlot = tournament.format !== 'club_tournament';
   const teamsMissingHomeSlot = useMemo(
     () =>
-      teams.filter(
-        t =>
-          t.home_weekday == null ||
-          t.home_weekday < 1 ||
-          t.home_weekday > 7 ||
-          !normalizeHomeTime(t.home_time)
-      ),
-    [teams]
+      requireHomeSlot
+        ? teams.filter(
+            t =>
+              t.home_weekday == null ||
+              t.home_weekday < 1 ||
+              t.home_weekday > 7 ||
+              !normalizeHomeTime(t.home_time)
+          )
+        : [],
+    [teams, requireHomeSlot]
   );
 
   const parseRows = () => {
@@ -403,20 +406,30 @@ export default function ClubLeagueScheduleModal({
 
         <div className="p-4 overflow-y-auto flex-1 space-y-3">
           <p className="text-sm text-gray-600">
-            Cada jornada = uma semana de referência. Cada jogo usa o <strong>dia e hora em casa</strong> do
-            anfitrião. {hasExistingCalendar ? (
+            {requireHomeSlot ? (
+              <>
+                Cada jornada = uma semana de referência. Cada jogo usa o <strong>dia e hora em casa</strong> do
+                anfitrião.{' '}
+              </>
+            ) : (
+              <>Cada jornada usa a data e a hora que definires aqui. </>
+            )}
+            {hasExistingCalendar ? (
               <>
                 Para <strong>só mudar datas</strong>, edita abaixo e usa “Guardar datas” (mantém os
                 confrontos). Regenerar apaga tudo.
               </>
-            ) : (
+            ) : requireHomeSlot ? (
               <>
                 Na volta inverte-se casa/fora. No máximo{' '}
                 <strong>1 equipa em casa por clube</strong> por jornada.
               </>
+            ) : (
+              <>Na volta inverte-se casa/fora.</>
             )}
           </p>
 
+          {requireHomeSlot ? (
           <div className="bg-emerald-50 border border-emerald-100 rounded-lg p-3 text-xs text-emerald-900 space-y-1">
             <p className="font-medium">Slots em casa dos clubes</p>
             {teams.length === 0 ? (
@@ -434,6 +447,11 @@ export default function ClubLeagueScheduleModal({
               </ul>
             )}
           </div>
+          ) : (
+            <p className="text-sm text-gray-600">
+              No Torneio Clubes as datas e a hora de cada jornada definem-se aqui. Não é preciso dia nem hora em casa nas equipas.
+            </p>
+          )}
 
           <button
             type="button"

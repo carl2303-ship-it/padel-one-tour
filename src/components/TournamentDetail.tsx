@@ -7023,6 +7023,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
                   <Calendar className="w-4 h-4" />
                   {formatDate(currentTournament.start_date)}
                 </span>
+                {!isClubEngineFormat(currentTournament.format) && (
                 <span className="flex items-center gap-1">
                   <Users className="w-4 h-4" />
                   {isSuperTeams
@@ -7032,10 +7033,13 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
                     : filteredTeams.length}{' '}
                   {isSuperTeams ? 'Equipas' : isIndividualFormat() ? t.nav.players : t.nav.teams}
                 </span>
+                )}
+                {!isClubEngineFormat(currentTournament.format) && (
                 <span className="flex items-center gap-1">
                   <Trophy className="w-4 h-4" />
                   {isSuperTeams ? filteredSuperTeamConfrontations.length : filteredMatches.length} {t.nav.matches}
                 </span>
+                )}
                 <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${
                   currentTournament.status === 'active' ? 'bg-green-100 text-green-800' :
                   currentTournament.status === 'completed' ? 'bg-gray-100 text-gray-800' :
@@ -7207,7 +7211,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
         </div>
       )}
 
-      {isClubEngineFormat(currentTournament.format) && (
+      {currentTournament.format === 'club_league' && (
         <div className="bg-white rounded-xl shadow-lg p-4 flex flex-wrap items-center gap-2">
           <button
             type="button"

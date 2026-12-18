@@ -304,7 +304,7 @@ Deno.serve(async (req: Request) => {
       }
 
       if (metadata.tournamentId) {
-        const { tournamentId, categoryId, isIndividual, teamName, player1Name, player1Email, player1Phone, player2Name, player2Email, player2Phone, organizerUserId } = metadata;
+        const { tournamentId, categoryId, isIndividual, teamName, player1Name, player1Email, player1Phone, player2Name, player2Email, player2Phone, organizerUserId, clubTeamId } = metadata;
 
         const isIndividualRegistration = isIndividual === "true";
 
@@ -323,6 +323,19 @@ Deno.serve(async (req: Request) => {
 
           if (playerError) {
             throw new Error(`Failed to create individual player: ${playerError.message}`);
+          }
+
+          if (clubTeamId) {
+            const { error: teamError } = await supabase.rpc("assign_club_tournament_player_paid", {
+              p_tournament_id: tournamentId,
+              p_team_id: clubTeamId,
+              p_phone: player1Phone || "",
+              p_name: player1Name || "",
+              p_email: player1Email || "",
+            });
+            if (teamError) {
+              console.error(`Club tournament team assignment failed: ${teamError.message}`);
+            }
           }
 
           console.log(`Individual player ${player1Name} registered successfully with payment`);
