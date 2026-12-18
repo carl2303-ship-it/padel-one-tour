@@ -14,6 +14,15 @@ export function isClubLeagueFormat(format?: string | null): boolean {
   return format === CLUB_LEAGUE_FORMAT;
 }
 
+/** Torneio Clubes: duas equipas. */
+export const CLUB_TOURNAMENT_TEAM_COUNT = 2;
+
+export function clubTournamentCapacity(maxPlayersPerTeam?: number | null): number {
+  const max = Number(maxPlayersPerTeam);
+  const perTeam = Number.isFinite(max) && max > 0 ? max : 12;
+  return CLUB_TOURNAMENT_TEAM_COUNT * perTeam;
+}
+
 /** Calendar/dates are managed on the club engine view, not the generic tournament form. */
 export function isClubEngineCalendarFormat(format?: string | null): boolean {
   return isClubEngineFormat(format);

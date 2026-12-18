@@ -21,7 +21,7 @@ import {
 } from '../lib/teamRegistrationGuards';
 import { Trophy, Calendar, Users, MapPin, Clock, CheckCircle, CreditCard, User, LogIn, ArrowRight, Phone, ChevronDown } from 'lucide-react';
 import ClubTournamentRegistration from './ClubTournamentRegistration';
-import { isClubTournamentFormat } from '../lib/clubFormats';
+import { clubTournamentCapacity, isClubTournamentFormat } from '../lib/clubFormats';
 
 const sendWelcomeEmail = async (
   playerEmail: string,
@@ -516,6 +516,9 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
   const checkMembership = (phone: string) => checkMembershipFor(phone, setPlayerIsMember);
 
   const getCategoryMaxSlots = () => {
+    if (isClubTournamentFormat(tournament.format)) {
+      return clubTournamentCapacity(tournament.club_max_players_per_team);
+    }
     // Se uma categoria está selecionada, retorna o max dessa categoria
     if (formData.categoryId) {
       const category = categories.find(c => c.id === formData.categoryId);
@@ -525,20 +528,19 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
     return categories.reduce((sum, c) => sum + (c.max_teams || 0), 0);
   };
 
+  const registeredCountForSlots = () => {
+    if (isClubTournamentFormat(tournament.format)) return registeredTeamsCount;
+    if (formData.categoryId) return categoryPlayersCount;
+    return registeredTeamsCount;
+  };
+
   const isCategoryFull = () => {
     const maxSlots = getCategoryMaxSlots();
-    if (formData.categoryId) {
-      return categoryPlayersCount >= maxSlots;
-    }
-    return registeredTeamsCount >= maxSlots;
+    return registeredCountForSlots() >= maxSlots;
   };
 
   const getCategorySpotsRemaining = () => {
-    const maxSlots = getCategoryMaxSlots();
-    if (formData.categoryId) {
-      return maxSlots - categoryPlayersCount;
-    }
-    return maxSlots - registeredTeamsCount;
+    return getCategoryMaxSlots() - registeredCountForSlots();
   };
 
   const handleCheckPhone = async () => {
@@ -1352,18 +1354,22 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
         <div className="flex items-start gap-3">
           <Users className="w-5 h-5 text-blue-600 mt-1 flex-shrink-0" />
           <div className="flex-1">
-            <p className="text-sm font-medium text-gray-500">
-              {formData.categoryId ? 'Inscritos na categoria' : t.tournament.status}
+            <p className={`font-medium text-gray-500 ${isClubTournamentFormat(tournament.format) ? 'text-base' : 'text-sm'}`}>
+              {isClubTournamentFormat(tournament.format)
+                ? 'Inscritos'
+                : (formData.categoryId ? 'Inscritos na categoria' : t.tournament.status)}
             </p>
-            <p className="text-gray-900">
-              {formData.categoryId ? categoryPlayersCount : registeredTeamsCount} / {getCategoryMaxSlots()} {isIndividualFormat() ? 'jogadores' : t.nav.teams.toLowerCase()}
+            <p className={`text-gray-900 ${isClubTournamentFormat(tournament.format) ? 'text-xl font-semibold' : ''}`}>
+              {isClubTournamentFormat(tournament.format)
+                ? `${registeredTeamsCount} / ${getCategoryMaxSlots()} jogadores`
+                : `${formData.categoryId ? categoryPlayersCount : registeredTeamsCount} / ${getCategoryMaxSlots()} ${isIndividualFormat() ? 'jogadores' : t.nav.teams.toLowerCase()}`}
             </p>
             {!isFull && spotsRemaining > 0 && (
-              <p className="text-sm text-green-600 font-medium mt-1">
-                {spotsRemaining} {spotsRemaining === 1 ? 'vaga' : 'vagas'} disponivel
+              <p className={`text-green-600 font-medium mt-1 ${isClubTournamentFormat(tournament.format) ? 'text-lg' : 'text-sm'}`}>
+                {spotsRemaining} {spotsRemaining === 1 ? 'vaga' : 'vagas'} {isClubTournamentFormat(tournament.format) ? 'disponíveis' : 'disponivel'}
               </p>
             )}
-            {isFull && <p className="text-sm text-red-600 font-medium mt-1">{t.registration.tournamentFull}</p>}
+            {isFull && <p className={`text-red-600 font-medium mt-1 ${isClubTournamentFormat(tournament.format) ? 'text-lg' : 'text-sm'}`}>{t.registration.tournamentFull}</p>}
             <button
               onClick={() => {
                 if (!showRegisteredList && allRegistered.length === 0) {
@@ -1774,7 +1780,9 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
                   return (
                     <option key={category.id} value={category.id} disabled={!!levelError}>
                       {category.name}
-                      {category.max_teams && ` (max ${category.max_teams})`}
+                      {isClubTournamentFormat(tournament.format)
+                        ? ` (max ${getCategoryMaxSlots()})`
+                        : (category.max_teams && ` (max ${category.max_teams})`)}
                       {(() => {
                         const catMp = (category as any).member_price;
                         const catNmp = (category as any).non_member_price;

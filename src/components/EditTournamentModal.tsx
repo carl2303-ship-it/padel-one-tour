@@ -511,6 +511,46 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
       return;
     }
 
+    if (isClubTournamentFormat(formData.format)) {
+      const categoryName = t.tournament.clubTournamentCategoryName;
+      const { data: existingCategories, error: categoryReadError } = await supabase
+        .from('tournament_categories')
+        .select('id')
+        .eq('tournament_id', tournament.id);
+      if (categoryReadError) {
+        setError(categoryReadError.message);
+        setLoading(false);
+        return;
+      }
+      if (existingCategories && existingCategories.length > 0) {
+        const { error: categoryUpdateError } = await supabase
+          .from('tournament_categories')
+          .update({ name: categoryName, format: 'club_tournament' })
+          .eq('tournament_id', tournament.id);
+        if (categoryUpdateError) {
+          setError(categoryUpdateError.message);
+          setLoading(false);
+          return;
+        }
+      } else {
+        const { error: categoryInsertError } = await supabase.from('tournament_categories').insert({
+          tournament_id: tournament.id,
+          name: categoryName,
+          format: 'club_tournament',
+          number_of_groups: 0,
+          max_teams: 999,
+          knockout_stage: null,
+          qualified_per_group: null,
+          game_format: '2sets_stb',
+        });
+        if (categoryInsertError) {
+          setError(categoryInsertError.message);
+          setLoading(false);
+          return;
+        }
+      }
+    }
+
     if (formData.status === 'cancelled' && tournament.status !== 'cancelled') {
       await supabase
         .from('court_bookings')
