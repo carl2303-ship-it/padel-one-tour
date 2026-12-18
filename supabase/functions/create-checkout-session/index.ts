@@ -1,7 +1,11 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { normalizePhone } from "../_shared/phoneUtils.ts";
-import { isPlayerEligibleForCategory } from "../_shared/categoryEligibility.ts";
+import { normalizePhone } from "./phoneUtils.ts";
+import { isPlayerEligibleForCategory } from "./categoryEligibility.ts";
+import {
+  isStripeCheckoutUrl,
+  resolveRegistrationRedirectUrl,
+} from "./registrationRedirect.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -20,7 +24,7 @@ Deno.serve(async (req: Request) => {
   try {
     const supabaseClient = createClient(
       Deno.env.get("SUPABASE_URL") ?? "",
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? ""
+      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "",
     );
 
     const {
@@ -47,12 +51,27 @@ Deno.serve(async (req: Request) => {
 
     const { data: tournament } = await supabaseClient
       .from("tournaments")
-      .select("user_id, registration_fee, member_price, non_member_price, name, registration_redirect_url, club_id")
+      .select(
+        "user_id, registration_fee, member_price, non_member_price, name, registration_redirect_url, club_id, allow_club_payment, format",
+      )
       .eq("id", tournamentId)
       .maybeSingle();
 
     if (!tournament) {
       throw new Error("Tournament not found");
+    }
+
+    // Torneio com pagamento no clube: não criar sessão Stripe
+    if (tournament.allow_club_payment === true) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          payAtClub: true,
+          freeRegistration: false,
+          message: "Pay at club — no online checkout",
+        }),
+        { headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
     }
 
     // O dono do Stripe é sempre derivado do torneio, nunca de um ID vindo do
@@ -121,10 +140,12 @@ Deno.serve(async (req: Request) => {
           `${player.name || label} tem de ter conta Padel1 com nível e categoria definidos para esta categoria.`,
         );
       }
-      if (!isPlayerEligibleForCategory(categoryEligibility, {
-        player_category: account.player_category,
-        level: account.level != null ? Number(account.level) : null,
-      })) {
+      if (
+        !isPlayerEligibleForCategory(categoryEligibility, {
+          player_category: account.player_category,
+          level: account.level != null ? Number(account.level) : null,
+        })
+      ) {
         throw new Error(
           `${account.name || player.name || label} não é elegível para a categoria ${categoryEligibility.name}.`,
         );
@@ -136,12 +157,10 @@ Deno.serve(async (req: Request) => {
       await assertPhoneEligible(player2, "Parceiro");
     }
 
-    // Determine effective prices — category price 0 means "inherit from tournament"
     const mp = Number(catMemberPrice) || Number(tournament.member_price) || 0;
     const nmp = Number(catNonMemberPrice) || Number(tournament.non_member_price) || 0;
     const regFee = Number(catRegFee) || Number(tournament.registration_fee) || 0;
 
-    // Check membership for each player to calculate per-player fee
     const checkIsMember = async (phone: string): Promise<boolean> => {
       if (!phone || !tournament.club_id) return false;
       const normalized = normalizePhone(phone);
@@ -185,77 +204,87 @@ Deno.serve(async (req: Request) => {
 
     if (amount === 0) {
       return new Response(
-        JSON.stringify({ 
+        JSON.stringify({
           success: true,
           freeRegistration: true,
-          message: "No payment required" 
+          message: "No payment required",
         }),
         {
           headers: {
             ...corsHeaders,
             "Content-Type": "application/json",
           },
-        }
+        },
       );
     }
 
     const stripe = (await import("npm:stripe@14")).default(stripeSettings.secret_key);
 
-    const origin = req.headers.get("origin") || "http://localhost:5173";
-    const defaultPlayerAppUrl = "https://padel1.app";
-    const successRedirectUrl = tournament.registration_redirect_url || defaultPlayerAppUrl;
+    const origin = req.headers.get("origin") || "https://padel1.app";
+    const successRedirectUrl = resolveRegistrationRedirectUrl(tournament.registration_redirect_url);
+    const cancelBase = /boostpadel|boospadel/i.test(origin) ? "https://padel1.app" : origin;
 
-    const session = await stripe.checkout.sessions.create({
-      line_items: [
-        {
-          price_data: {
-            currency: "eur",
-            product_data: {
-              name: "Tournament Registration",
-              description: description,
+    const session = await stripe.checkout.sessions.create(
+      {
+        line_items: [
+          {
+            price_data: {
+              currency: "eur",
+              product_data: {
+                name: "Tournament Registration",
+                description: description,
+              },
+              unit_amount: amount,
             },
-            unit_amount: amount,
+            quantity: 1,
           },
-          quantity: 1,
+        ],
+        mode: "payment",
+        success_url: tournament.format === "club_tournament"
+          ? `${(/tour\.padel1\.app|padel-one-tour|localhost|127\.0\.0\.1/i.test(origin) ? origin : "https://tour.padel1.app").replace(/\/$/, "")}/?register=${tournamentId}&payment=success&phone=${encodeURIComponent(player1.phone || "")}&session_id={CHECKOUT_SESSION_ID}`
+          : `${successRedirectUrl}?payment=success&session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${cancelBase}?payment=cancelled`,
+        metadata: {
+          tournamentId,
+          categoryId: categoryId || "",
+          isIndividual: isIndividual ? "true" : "false",
+          teamName: teamName || "",
+          player1Name: player1.name,
+          player1Email: player1.email,
+          player1Phone: player1.phone || "",
+          player2Name: player2?.name || "",
+          player2Email: player2?.email || "",
+          player2Phone: player2?.phone || "",
+          organizerUserId,
+          existingTeamId: existingTeamId || "",
         },
-      ],
-      mode: "payment",
-      success_url: `${successRedirectUrl}?payment=success&session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${origin}?payment=cancelled`,
-      metadata: {
-        tournamentId,
-        categoryId: categoryId || "",
-        isIndividual: isIndividual ? "true" : "false",
-        teamName: teamName || "",
-        player1Name: player1.name,
-        player1Email: player1.email,
-        player1Phone: player1.phone || "",
-        player2Name: player2?.name || "",
-        player2Email: player2?.email || "",
-        player2Phone: player2?.phone || "",
-        organizerUserId,
-        existingTeamId: existingTeamId || "",
       },
-    }, checkoutIdempotencyKey ? { idempotencyKey: checkoutIdempotencyKey } : undefined);
+      checkoutIdempotencyKey ? { idempotencyKey: checkoutIdempotencyKey } : undefined,
+    );
+
+    const sessionUrl = session.url || null;
+    if (!isStripeCheckoutUrl(sessionUrl)) {
+      throw new Error("Stripe checkout URL inválida (esperado checkout.stripe.com)");
+    }
 
     return new Response(
-      JSON.stringify({ 
+      JSON.stringify({
         success: true,
         sessionId: session.id,
-        url: session.url 
+        url: sessionUrl,
       }),
       {
         headers: {
           ...corsHeaders,
           "Content-Type": "application/json",
         },
-      }
+      },
     );
   } catch (error) {
     return new Response(
-      JSON.stringify({ 
+      JSON.stringify({
         success: false,
-        error: error.message 
+        error: (error as Error).message,
       }),
       {
         status: 400,
@@ -263,7 +292,7 @@ Deno.serve(async (req: Request) => {
           ...corsHeaders,
           "Content-Type": "application/json",
         },
-      }
+      },
     );
   }
 });
