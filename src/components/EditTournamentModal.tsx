@@ -11,6 +11,11 @@ import { geocodeAddress } from '../lib/geocoding';
 import { notifyTournamentPlayers } from '../lib/notifyTournament';
 import OrganizerVenuePicker, { clubIdsFromOrganizerVenues } from './OrganizerVenuePicker';
 import { isClubEngineFormat, isClubLeagueFormat, isClubTournamentFormat } from '../lib/clubFormats';
+import {
+  clampClubTournamentQuantity,
+  clubTournamentQuantityDraft,
+  type ClubTournamentQuantityDraft,
+} from '../lib/clubTournamentRules';
 
 type EditTournamentModalProps = {
   tournament: Tournament;
@@ -37,7 +42,7 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
     daily_start_time: (tournament as any).daily_start_time || '09:00',
     daily_end_time: (tournament as any).daily_end_time || '21:00',
     max_teams: tournament.max_teams,
-    number_of_courts: (tournament as any).number_of_courts || 1,
+    number_of_courts: ((tournament as any).number_of_courts || 1) as ClubTournamentQuantityDraft,
     status: tournament.status,
     member_price: (tournament as any).member_price || 0,
     non_member_price: (tournament as any).non_member_price || 0,
@@ -51,7 +56,7 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
     format: tournament.format || 'round_robin',
     round_robin_type: (tournament as any).round_robin_type || null,
     swiss_rounds: (tournament as any).swiss_rounds ?? 5,
-    club_max_players_per_team: (tournament as any).club_max_players_per_team ?? 12,
+    club_max_players_per_team: ((tournament as any).club_max_players_per_team ?? 12) as ClubTournamentQuantityDraft,
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -399,7 +404,7 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
     const isLadderFmt = formData.format === 'ladder';
     const isClubLeagueFmt = isClubEngineFormat(formData.format);
     const isClubTournamentFmt = isClubTournamentFormat(formData.format);
-    const clubMaxPlayers = Math.min(99, Math.max(2, Number(formData.club_max_players_per_team) || 12));
+    const clubMaxPlayers = clampClubTournamentQuantity(formData.club_max_players_per_team, 2, 99);
     const todayIso = new Date().toISOString().slice(0, 10);
     const startDateVal = isClubLeagueFmt ? (formData.start_date || todayIso) : formData.start_date;
     const endDateVal = isClubLeagueFmt ? (formData.end_date || todayIso) : formData.end_date;
@@ -471,7 +476,7 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
         daily_end_time: endTimeVal,
         daily_schedules: needsTimes && dailySchedules.length > 0 ? dailySchedules : null,
         number_of_courts: isClubTournamentFmt
-          ? Math.min(12, Math.max(1, Number(formData.number_of_courts) || 1))
+          ? clampClubTournamentQuantity(formData.number_of_courts, 1, 12)
           : isLadderFmt || isClubLeagueFmt
             ? 1
             : effectiveCourtNames.length > 0
@@ -746,8 +751,14 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
                   onChange={(e) =>
                     setFormData({
                       ...formData,
-                      club_max_players_per_team: Math.min(99, Math.max(2, parseInt(e.target.value, 10) || 2)),
+                      club_max_players_per_team: clubTournamentQuantityDraft(e.target.value),
                     })
+                  }
+                  onBlur={() =>
+                    setFormData((prev) => ({
+                      ...prev,
+                      club_max_players_per_team: clampClubTournamentQuantity(prev.club_max_players_per_team, 2, 99),
+                    }))
                   }
                   className="w-32 px-3 py-2 border border-gray-300 rounded-lg text-base"
                 />
@@ -765,8 +776,14 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
                   onChange={(e) =>
                     setFormData({
                       ...formData,
-                      number_of_courts: Math.min(12, Math.max(1, parseInt(e.target.value, 10) || 1)),
+                      number_of_courts: clubTournamentQuantityDraft(e.target.value),
                     })
+                  }
+                  onBlur={() =>
+                    setFormData((prev) => ({
+                      ...prev,
+                      number_of_courts: clampClubTournamentQuantity(prev.number_of_courts, 1, 12),
+                    }))
                   }
                   className="w-32 px-3 py-3 border border-gray-300 rounded-lg text-lg"
                 />

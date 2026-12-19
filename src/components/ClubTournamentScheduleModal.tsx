@@ -8,6 +8,11 @@ import type {
   Tournament,
 } from '../lib/supabase';
 import { formatEuDate, parseEuDate, parseEuTime } from '../lib/clubLeagueScheduler';
+import {
+  clampClubTournamentQuantity,
+  clubTournamentQuantityDraft,
+  type ClubTournamentQuantityDraft,
+} from '../lib/clubTournamentRules';
 import MiniMonthDatePicker from './MiniMonthDatePicker';
 
 type Row = {
@@ -51,7 +56,7 @@ export default function ClubTournamentScheduleModal({
     [teams],
   );
 
-  const [count, setCount] = useState(() => Math.max(existingMatchdays.length || 2, 1));
+  const [count, setCount] = useState<ClubTournamentQuantityDraft>(() => Math.max(existingMatchdays.length || 2, 1));
   const [rows, setRows] = useState<Row[]>(() => {
     const initialCount = Math.max(existingMatchdays.length || 2, 1);
     return Array.from({ length: initialCount }, (_, index) => {
@@ -68,7 +73,7 @@ export default function ClubTournamentScheduleModal({
   const [error, setError] = useState('');
 
   const resize = (nextCount: number) => {
-    const safe = Math.min(12, Math.max(1, nextCount));
+    const safe = clampClubTournamentQuantity(nextCount, 1, 12);
     setCount(safe);
     setRows((prev) =>
       Array.from({ length: safe }, (_, index) => prev[index] || {
@@ -79,13 +84,24 @@ export default function ClubTournamentScheduleModal({
     );
   };
 
+  const commitCount = () => {
+    resize(clampClubTournamentQuantity(count, 1, 12));
+  };
+
   const save = async () => {
     setError('');
     if (orderedTeams.length < 2) {
       setError('Cria as duas equipas antes de marcar as jornadas.');
       return;
     }
-    const parsed = rows.map((row) => {
+    const safeCount = clampClubTournamentQuantity(count, 1, 12);
+    resize(safeCount);
+    const matchdaysToSave = Array.from({ length: safeCount }, (_, index) => rows[index] || {
+      number: index + 1,
+      day: rows[rows.length - 1]?.day || formatEuDate(startDate),
+      time: rows[rows.length - 1]?.time || fallbackTime,
+    }).map((row, index) => ({ ...row, number: index + 1 }));
+    const parsed = matchdaysToSave.map((row) => {
       const iso = parseEuDate(row.day);
       const time = parseEuTime(row.time);
       return { ...row, iso, time };
@@ -186,7 +202,8 @@ export default function ClubTournamentScheduleModal({
               min={1}
               max={12}
               value={count}
-              onChange={(e) => resize(parseInt(e.target.value, 10) || 1)}
+              onChange={(e) => setCount(clubTournamentQuantityDraft(e.target.value))}
+              onBlur={commitCount}
               className="mt-2 w-28 px-3 py-3 text-xl border rounded-lg"
             />
           </label>

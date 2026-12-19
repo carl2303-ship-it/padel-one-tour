@@ -3,6 +3,26 @@ export type ClubTournamentPair = {
   player2_id: string;
 };
 
+/** Quantidade do Torneio Clubes: vazio ou texto parcial fica como está até sair do campo ou gravar. */
+export type ClubTournamentQuantityDraft = number | '';
+
+export function clubTournamentQuantityDraft(raw: string): ClubTournamentQuantityDraft {
+  if (raw === '') return '';
+  if (!/^\d+$/.test(raw)) return '';
+  return Number(raw);
+}
+
+/** Mínimo e máximo só ao gravar ou ao sair do campo. Vazio ou inválido volta ao mínimo. */
+export function clampClubTournamentQuantity(
+  value: ClubTournamentQuantityDraft | string | number | null | undefined,
+  min: number,
+  max: number,
+): number {
+  const n = typeof value === 'number' ? value : Number.parseInt(String(value ?? ''), 10);
+  if (!Number.isFinite(n)) return min;
+  return Math.min(max, Math.max(min, n));
+}
+
 export function clubTournamentDoublesNeeded(params: {
   courts?: number | null;
   teamPlayerCounts: number[];
