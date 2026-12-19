@@ -16,7 +16,7 @@
  */
 
 import { supabase } from './supabase'
-import { reverseRatingForSource } from './levelHistory'
+import { reverseRatingForSource, reverseTournamentPodiumBonuses } from './levelHistory'
 import { getTeamMatchWinnerLoser } from './knockoutPodium'
 import {
   TIER_PLACEMENT_POINTS,
@@ -549,9 +549,39 @@ function getKFactorForLog(matches: number): number {
   return 0.06
 }
 
+function matchHasPlayableScore(match: {
+  team1_score_set1?: number | null
+  team2_score_set1?: number | null
+  team1_score_set2?: number | null
+  team2_score_set2?: number | null
+  team1_score_set3?: number | null
+  team2_score_set3?: number | null
+}): boolean {
+  const games =
+    (match.team1_score_set1 ?? 0) + (match.team2_score_set1 ?? 0) +
+    (match.team1_score_set2 ?? 0) + (match.team2_score_set2 ?? 0) +
+    (match.team1_score_set3 ?? 0) + (match.team2_score_set3 ?? 0)
+  return games > 0
+}
+
+async function countHistoryForSource(sourceId: string): Promise<number> {
+  const { count, error } = await supabase
+    .from('player_level_history')
+    .select('id', { count: 'exact', head: true })
+    .eq('source_id', sourceId)
+  if (error) {
+    console.error('[RatingEngine] Error counting level history:', sourceId, error)
+    return -1
+  }
+  return count ?? 0
+}
+
 /**
  * Desfaz o rating aplicado anteriormente para este jogo (via histórico) e
  * volta a aplicá-lo com os scores actuais.
+ *
+ * Não usar para reprocessar um torneio inteiro: os outros jogos e o pódio
+ * ficariam ainda no nível. Para isso usar `reprocessTournamentRatings`.
  *
  * Segurança: se o jogo já tinha sido processado antes mas não foi possível
  * encontrar/desfazer o histórico correspondente (source_id em falta — ex.:
@@ -562,17 +592,19 @@ function getKFactorForLog(matches: number): number {
 export async function reprocessMatchRating(matchId: string, cache?: PlayerCache): Promise<RatingResult | null> {
   const { data: match } = await supabase
     .from('matches')
-    .select('id, rating_processed')
+    .select('id, rating_processed, team1_score_set1, team2_score_set1, team1_score_set2, team2_score_set2, team1_score_set3, team2_score_set3')
     .eq('id', matchId)
     .maybeSingle()
 
   const wasProcessed = !!match?.rating_processed
   const reversed = await reverseRatingForSource(matchId)
 
-  if (wasProcessed && reversed === 0) {
+  if (wasProcessed && reversed === 0 && match && matchHasPlayableScore(match)) {
     console.error(`[RatingEngine] BLOCKED reprocess for match ${matchId}: already rated but no history found to reverse safely.`)
     return { skipped: true, message: 'Reprocessamento bloqueado: histórico do jogo não encontrado para reverter em segurança.' }
   }
+
+  cache?.clear()
 
   await supabase
     .from('matches')
@@ -583,18 +615,31 @@ export async function reprocessMatchRating(matchId: string, cache?: PlayerCache)
 }
 
 /**
- * Reprocessa (com reversão segura por jogo) todos os jogos completos de um
- * torneio, por ordem cronológica. Substitui o padrão antigo de "reset em
- * massa da flag + processAllUnratedMatches", que reaplicava o delta em cima
- * do nível já alterado sem nunca o desfazer primeiro.
+ * Reprocessa um torneio de forma idempotente:
+ * 1. Reverte TODOS os jogos rated
+ * 2. Reverte o bónus de pódio (sem mexer em rated_matches / V/D)
+ * 3. Limpa a cache
+ * 4. Reaplica jogo a jogo pela ordem cronológica
+ * 5. Reaplica o pódio
+ *
+ * Um segundo clique com os mesmos resultados deixa os mesmos níveis.
+ * Rewards e ranking 12m continuam a cargo do chamador (já idempotentes).
  */
 export async function reprocessTournamentRatings(
   tournamentId: string,
   onProgress?: (current: number, total: number, info: string) => void,
-): Promise<{ processed: number; skipped: number; blocked: number; errors: number; total: number; details: string[] }> {
+): Promise<{
+  processed: number
+  skipped: number
+  blocked: number
+  errors: number
+  total: number
+  details: string[]
+  podium?: PodiumBonusResult
+}> {
   const { data: matches, error } = await supabase
     .from('matches')
-    .select('id, scheduled_time, match_number')
+    .select('id, scheduled_time, match_number, rating_processed, team1_score_set1, team2_score_set1, team1_score_set2, team2_score_set2, team1_score_set3, team2_score_set3')
     .eq('tournament_id', tournamentId)
     .eq('status', 'completed')
     .order('scheduled_time', { ascending: true })
@@ -606,31 +651,85 @@ export async function reprocessTournamentRatings(
     return { processed: 0, skipped: 0, blocked: 0, errors: 1, total: 0, details: [error.message] }
   }
 
-  if (!matches || matches.length === 0) {
-    return { processed: 0, skipped: 0, blocked: 0, errors: 0, total: 0, details: [] }
+  const completed = matches || []
+  const details: string[] = []
+  let blocked = 0
+
+  for (const m of completed) {
+    if (!m.rating_processed || !matchHasPlayableScore(m)) continue
+    const historyCount = await countHistoryForSource(m.id)
+    if (historyCount < 0) {
+      return {
+        processed: 0,
+        skipped: 0,
+        blocked: 0,
+        errors: 1,
+        total: completed.length,
+        details: [`❌ Não foi possível ler o histórico do jogo ${m.id}`],
+      }
+    }
+    if (historyCount === 0) {
+      blocked++
+      details.push(`🚫 ${m.id}: Reprocessamento bloqueado: histórico do jogo não encontrado para reverter em segurança.`)
+    }
+  }
+
+  if (blocked > 0) {
+    details.unshift('Reprocessamento abortado antes de alterar níveis: há jogos rated sem histórico para reverter.')
+    return { processed: 0, skipped: 0, blocked, errors: 0, total: completed.length, details }
+  }
+
+  onProgress?.(0, completed.length, 'A reverter jogos e pódio...')
+
+  try {
+    for (const m of completed) {
+      if (m.rating_processed) {
+        await reverseRatingForSource(m.id)
+        const leftover = await countHistoryForSource(m.id)
+        if (leftover !== 0) {
+          throw new Error(`Histórico do jogo ${m.id} não foi revertido por completo`)
+        }
+      }
+      await supabase
+        .from('matches')
+        .update({ rating_processed: false })
+        .eq('id', m.id)
+    }
+
+    const podiumReversed = await reverseTournamentPodiumBonuses(tournamentId)
+    if (podiumReversed > 0) {
+      details.push(`↩️ Pódio revertido: ${podiumReversed} bónus`)
+    }
+  } catch (err) {
+    console.error('[RatingEngine] Error reversing tournament ratings:', err)
+    return {
+      processed: 0,
+      skipped: 0,
+      blocked: 0,
+      errors: 1,
+      total: completed.length,
+      details: [...details, `❌ Reversão falhou: ${err instanceof Error ? err.message : String(err)}`],
+    }
   }
 
   const cache: PlayerCache = new Map()
+  cache.clear()
+
   let processed = 0
   let skipped = 0
-  let blocked = 0
   let errors = 0
-  const details: string[] = []
 
-  for (let i = 0; i < matches.length; i++) {
-    const m = matches[i]
+  for (let i = 0; i < completed.length; i++) {
+    const m = completed[i]
     try {
-      const result = await reprocessMatchRating(m.id, cache)
+      const result = await processMatchRating(m.id, cache)
       if (!result) {
         errors++
         details.push(`❌ ${m.id}: reprocess falhou (null)`)
       } else if (result.skipped) {
-        if (result.message?.startsWith('Reprocessamento bloqueado')) {
-          blocked++
-          details.push(`🚫 ${m.id}: ${result.message}`)
-        } else {
-          skipped++
-          if (result.message) details.push(`⏭️ ${m.id}: ${result.message}`)
+        skipped++
+        if (result.message && result.message !== 'Already processed') {
+          details.push(`⏭️ ${m.id}: ${result.message}`)
         }
       } else if (result.error) {
         errors++
@@ -639,17 +738,27 @@ export async function reprocessTournamentRatings(
         processed++
       }
     } catch (err) {
-      console.error('[RatingEngine] Error reprocessing match:', m.id, err)
+      console.error('[RatingEngine] Error replaying match:', m.id, err)
       errors++
       details.push(`❌ ${m.id}: ${err instanceof Error ? err.message : String(err)}`)
     }
 
-    if ((i + 1) % 5 === 0 || i === matches.length - 1) {
-      onProgress?.(i + 1, matches.length, `Processados: ${processed} | Saltados: ${skipped} | Bloqueados: ${blocked} | Erros: ${errors}`)
+    if ((i + 1) % 5 === 0 || i === completed.length - 1) {
+      onProgress?.(i + 1, completed.length, `Processados: ${processed} | Saltados: ${skipped} | Erros: ${errors}`)
     }
   }
 
-  return { processed, skipped, blocked, errors, total: matches.length, details }
+  let podium: PodiumBonusResult | undefined
+  try {
+    podium = await applyTournamentPodiumBonuses(tournamentId)
+    if (podium.message) details.push(`🏆 ${podium.message}`)
+  } catch (err) {
+    console.error('[RatingEngine] Error reapplying podium:', err)
+    errors++
+    details.push(`❌ Pódio: ${err instanceof Error ? err.message : String(err)}`)
+  }
+
+  return { processed, skipped, blocked: 0, errors, total: completed.length, details, podium }
 }
 
 async function countUnratedCompleted(tournamentId: string): Promise<number> {

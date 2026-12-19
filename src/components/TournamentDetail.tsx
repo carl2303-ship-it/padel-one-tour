@@ -7161,11 +7161,11 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
                   <button
                     type="button"
                     onClick={async () => {
-                      if (!confirm('Reprocessar ratings (com reversão segura), pódio e rewards para todos os jogos deste torneio?')) return;
+                      if (!confirm('Recalcular ratings a partir dos resultados actuais? Reverte todos os jogos e o pódio, e volta a aplicar pela ordem cronológica. Um segundo clique com os mesmos resultados deixa os mesmos níveis. Rewards e ranking 12m não duplicam.')) return;
                       setLoading(true);
                       try {
                         const ratingResult = await reprocessTournamentRatings(tournament.id);
-                        const podiumResult = await applyTournamentPodiumBonuses(tournament.id);
+                        const podiumResult = ratingResult.podium ?? await applyTournamentPodiumBonuses(tournament.id);
                         const rewardResult = await awardTournamentRewardPoints(tournament.id);
 
                         let msg = `📊 Ratings: ${ratingResult.processed} processados, ${ratingResult.skipped} saltados, ${ratingResult.blocked} bloqueados (sem histórico p/ reverter em segurança), ${ratingResult.errors} erros`;

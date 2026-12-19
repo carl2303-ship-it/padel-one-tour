@@ -77,6 +77,23 @@ export async function fetchLevelHistory(
 }
 
 /**
+ * Reverses podium ELO bonuses previously applied for a tournament (source_id = tournament id).
+ * Does **not** change rated_matches / wins / losses — those bonuses never incremented them.
+ * Safe to call when no podium history exists (returns 0).
+ * Requires SECURITY DEFINER RPC: organizers cannot UPDATE other players via RLS.
+ */
+export async function reverseTournamentPodiumBonuses(tournamentId: string): Promise<number> {
+  if (!tournamentId) return 0
+  const { data, error } = await supabase.rpc('reverse_tournament_podium_bonus', {
+    p_tournament_id: tournamentId,
+  })
+  if (error) {
+    throw new Error(`Não foi possível reverter o pódio: ${error.message}`)
+  }
+  return typeof data === 'number' ? data : 0
+}
+
+/**
  * Reverses all rating changes logged for a match / open game, and deletes those history rows.
  * Safe to call when no history exists (returns 0).
  */
