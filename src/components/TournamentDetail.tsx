@@ -56,7 +56,7 @@ import EditSuperTeamModal from './EditSuperTeamModal';
 import AddSuperTeamModal from './AddSuperTeamModal';
 import LadderTournamentView from './LadderTournamentView';
 import ClubLeagueView from './ClubLeagueView';
-import { isClubEngineFormat } from '../lib/clubFormats';
+import { isClubEngineFormat, isClubTournamentFormat } from '../lib/clubFormats';
 import InstagramPackModal from './InstagramPackModal';
 import TournamentPosterModal from './TournamentPosterModal';
 import SeedOrderModal from './SeedOrderModal';
@@ -7021,7 +7021,9 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
               <div className="flex flex-wrap items-center gap-3 mt-2 text-sm text-gray-600">
                 <span className="flex items-center gap-1">
                   <Calendar className="w-4 h-4" />
-                  {formatDate(currentTournament.start_date)}
+                  {isClubTournamentFormat(currentTournament.format)
+                    ? `${formatDate(currentTournament.start_date)} – ${formatDate(currentTournament.end_date)}`
+                    : formatDate(currentTournament.start_date)}
                 </span>
                 {!isClubEngineFormat(currentTournament.format) && (
                 <span className="flex items-center gap-1">

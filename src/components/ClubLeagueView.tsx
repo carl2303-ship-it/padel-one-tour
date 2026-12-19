@@ -169,6 +169,10 @@ export default function ClubLeagueView({
   const { user } = useAuth();
   const isTournament = isClubTournamentFormat(tournament.format);
   const maxPerTeam = tournament.club_max_players_per_team || 12;
+  const courtNames = Array.isArray((tournament as { court_names?: string[] | null }).court_names)
+    ? ((tournament as { court_names?: string[] | null }).court_names || []).filter(Boolean)
+    : [];
+  const courtNamesLabel = courtNames.length > 0 ? ` (${courtNames.join(', ')})` : '';
   const [captainTeamIds, setCaptainTeamIds] = useState<Set<string>>(new Set());
   const [tab, setTab] = useState<Tab>('teams');
   const [calendarMode, setCalendarMode] = useState<CalendarMode>(
@@ -701,7 +705,7 @@ export default function ClubLeagueView({
           <p className="text-sm text-gray-600">
             {isTournament
               ? isOrganizer
-                ? `${teams.length} equipas · máximo ${maxPerTeam} jogadores por equipa · ${tournament.number_of_courts || 1} campo(s) · o capitão nomeia as duplas de cada jornada antes do início`
+                ? `${teams.length} equipas · máximo ${maxPerTeam} jogadores por equipa · ${tournament.number_of_courts || 1} campo(s)${courtNamesLabel} · o capitão nomeia as duplas de cada jornada antes do início`
                 : `${teams.length} equipas · máximo ${maxPerTeam} jogadores por equipa · o capitão nomeia as duplas de cada jornada antes do início`
               : `${teams.length} clubes · pode inscrever só o capitão e completar o plantel depois (lineup exige 6)`}
           </p>
