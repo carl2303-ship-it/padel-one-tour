@@ -349,7 +349,7 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
       const { error: joinError } = await supabase.rpc('register_club_tournament_player', {
         p_tournament_id: tournament.id,
         p_team_id: chosenTeam,
-        ...(session ? {} : { p_phone: phone }),
+        ...(phone ? { p_phone: phone } : {}),
       });
       if (!joinError) {
         const teams = await loadClubTournamentTeams();
@@ -1123,11 +1123,10 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
         }
 
         if (isClubTournamentFormat(tournament.format)) {
-          const sessionForJoin = (await supabase.auth.getSession()).data.session;
           const { error: joinError } = await supabase.rpc('register_club_tournament_player', {
             p_tournament_id: tournament.id,
             p_team_id: selectedClubTeamId,
-            ...(sessionForJoin ? {} : { p_phone: formData.player1Phone }),
+            p_phone: formData.player1Phone,
           });
           if (joinError) {
             if (insertedPlayerId) {
