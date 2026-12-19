@@ -50,6 +50,15 @@ export function clubTournamentRosterMessage(params: {
   return `Ainda não dá para formar duplas. Cada equipa precisa de pelo menos 2 jogadores e o torneio precisa de pelo menos 1 campo. Agora há ${courts} campo(s)${short ? `. ${short}` : ''}. Inscreve mais jogadores ou aumenta o número de campos.`;
 }
 
+export function clubTournamentPairKey(a: string, b: string): string {
+  return [a, b].sort().join(':');
+}
+
+export function clubTournamentUniquePairLimit(playerCount: number): number {
+  if (playerCount < 2) return 0;
+  return (playerCount * (playerCount - 1)) / 2;
+}
+
 export function orderPairsByLevel<T extends ClubTournamentPair>(
   pairs: T[],
   levelOf: (playerId: string) => number,
@@ -58,10 +67,62 @@ export function orderPairsByLevel<T extends ClubTournamentPair>(
     .map((pair, index) => ({
       ...pair,
       level_sum: levelOf(pair.player1_id) + levelOf(pair.player2_id),
+      topLevel: Math.max(levelOf(pair.player1_id), levelOf(pair.player2_id)),
       index,
     }))
-    .sort((a, b) => b.level_sum - a.level_sum || a.index - b.index)
-    .map(({ index: _index, ...pair }) => pair as T & { level_sum: number });
+    .sort((a, b) => b.level_sum - a.level_sum || b.topLevel - a.topLevel || a.index - b.index)
+    .map(({ index: _index, topLevel: _top, ...pair }) => pair as T & { level_sum: number });
+}
+
+/** Pares ainda livres, do nível mais próximo para o mais afastado, até ao número de duplas da jornada. */
+export function suggestClubTournamentPairs(params: {
+  playerIds: string[];
+  needed: number;
+  usedPairKeys: Set<string>;
+  levelOf: (playerId: string) => number;
+}): ClubTournamentPair[] {
+  const candidates: Array<ClubTournamentPair & { gap: number; sum: number }> = [];
+  for (let i = 0; i < params.playerIds.length; i += 1) {
+    for (let j = i + 1; j < params.playerIds.length; j += 1) {
+      const player1_id = params.playerIds[i];
+      const player2_id = params.playerIds[j];
+      if (params.usedPairKeys.has(clubTournamentPairKey(player1_id, player2_id))) continue;
+      const level1 = params.levelOf(player1_id);
+      const level2 = params.levelOf(player2_id);
+      candidates.push({
+        player1_id,
+        player2_id,
+        gap: Math.abs(level1 - level2),
+        sum: level1 + level2,
+      });
+    }
+  }
+  candidates.sort((a, b) => a.gap - b.gap || b.sum - a.sum);
+  const used = new Set<string>();
+  const picked: ClubTournamentPair[] = [];
+  for (const candidate of candidates) {
+    if (picked.length >= params.needed) break;
+    if (used.has(candidate.player1_id) || used.has(candidate.player2_id)) continue;
+    used.add(candidate.player1_id);
+    used.add(candidate.player2_id);
+    picked.push({ player1_id: candidate.player1_id, player2_id: candidate.player2_id });
+  }
+  return picked;
+}
+
+export function formatClubTournamentCountdown(scheduledTime: string | null | undefined, now = Date.now()): string {
+  if (!scheduledTime) return 'Sem hora marcada';
+  const target = new Date(scheduledTime).getTime();
+  if (Number.isNaN(target)) return 'Sem hora marcada';
+  const diff = target - now;
+  if (diff <= 0) return 'A hora da jornada já chegou';
+  const totalMinutes = Math.floor(diff / 60000);
+  const days = Math.floor(totalMinutes / (60 * 24));
+  const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
+  const minutes = totalMinutes % 60;
+  if (days > 0) return `${days}d ${hours}h ${minutes}m`;
+  if (hours > 0) return `${hours}h ${minutes}m`;
+  return `${minutes}m`;
 }
 
 export function repeatedPartnerMessage(

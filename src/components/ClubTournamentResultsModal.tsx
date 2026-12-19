@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabase';
 import type { ClubLeagueConfrontation, ClubLeaguePlayer, ClubLeagueTeam } from '../lib/supabase';
 import { duoMatchSets } from '../lib/clubLeagueStandings';
 import { buildClubTournamentStandings } from '../lib/clubTournamentRules';
+import { syncClubTournamentRatings } from '../lib/clubTournamentRating';
 
 type Props = {
   confrontation: ClubLeagueConfrontation;
@@ -257,16 +258,27 @@ export default function ClubTournamentResultsModal({
       setError('Só o organizador grava os resultados. O capitão da equipa vencedora escolhe o joker depois.');
       return;
     }
+    if (saving) return;
     setSaving(true);
     const { data, error: rpcError } = await supabase.rpc('save_club_tournament_results', {
       p_confrontation_id: confrontation.id,
       p_results: payload,
     });
+    if (!rpcError) {
+      try {
+        await syncClubTournamentRatings(confrontation.tournament_id, confrontation.id);
+      } catch (ratingError: unknown) {
+        const msg = ratingError instanceof Error ? ratingError.message : 'Não foi possível actualizar o nível.';
+        setSaving(false);
+        setError(`${msg} O resultado ficou gravado. Grava outra vez para repetir o nível sem duplicar.`);
+        return;
+      }
+    }
     setSaving(false);
     if (rpcError) {
       const msg = rpcError.message || '';
       if (msg.includes('lineups_incomplete')) {
-        setError('Ainda faltam duplas desta jornada. Os dois capitães têm de gravar as duplas antes dos resultados.');
+        setError('A jornada ainda não está fechada. Os dois capitães têm de submeter, ou o organizador tem de forçar o fecho, antes dos resultados.');
       } else if (msg.includes('result_incomplete')) {
         setError('Há um resultado incompleto. Preenche os sets e, se ficarem 1-1, o Super TB.');
       } else {
@@ -285,11 +297,11 @@ export default function ClubTournamentResultsModal({
     }
     if (nextOutcome === 'tie') {
       setWinnerText('');
-      setError('A jornada terminou empatada. Não há joker. O desempate não está definido: diz qual é a regra antes de escolher uma dupla.');
+      setError('A jornada terminou empatada. Não há joker. O vencedor do dérbi só se decide no fim, pelos jogos ganhos.');
       return;
     }
 
-    const homeWon = payload.filter((row, index) => {
+    const homeWon = payload.filter((row) => {
       const scored = duoMatchSets(row.home_set1, row.away_set1, row.home_set2, row.away_set2, row.home_stb, row.away_stb);
       return scored.winner === 'home';
     }).length;
@@ -341,8 +353,8 @@ export default function ClubTournamentResultsModal({
   };
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-      <div className="bg-white rounded-xl shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
+    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-3 sm:p-4">
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto overflow-x-hidden">
         <div className="flex items-center justify-between p-4 border-b">
           <div>
             <h2 className="text-xl font-semibold flex items-center gap-2">
@@ -449,7 +461,7 @@ export default function ClubTournamentResultsModal({
 
           {outcome === 'tie' && (
             <div className="bg-amber-50 text-amber-950 text-base px-3 py-3 rounded-lg leading-relaxed">
-              Empate nesta jornada. Não atribuí joker e não inventei desempate. É preciso definir a regra de empate.
+              Empate nesta jornada. Não há joker. O empate da jornada mantém-se; o vencedor do dérbi usa o total de jogos ganhos.
             </div>
           )}
 
