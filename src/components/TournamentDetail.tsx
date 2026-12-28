@@ -316,7 +316,8 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
         }))
       );
     } else {
-      fetchTournamentData();
+      // Torneio Clubes: recarregar sem desmontar a vista das equipas.
+      fetchTournamentData(isClubTournamentFormat(tournament.format));
     }
   };
 

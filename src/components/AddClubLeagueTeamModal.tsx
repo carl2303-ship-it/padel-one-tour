@@ -380,7 +380,7 @@ export default function AddClubLeagueTeamModal({
 
           {isTournament ? (
             <p className="text-sm text-gray-600 leading-relaxed">
-              Os jogadores escolhem esta equipa na inscrição. O capitão define-se depois, quando o plantel já estiver inscrito.
+              Os jogadores escolhem esta equipa na inscrição ou adicionas tu os jogadores depois de a criares. O capitão define-se depois, quando o plantel já estiver inscrito.
             </p>
           ) : (
           <div>

@@ -18,6 +18,9 @@ import ClubLeagueScheduleModal from './ClubLeagueScheduleModal';
 import ClubTournamentScheduleModal from './ClubTournamentScheduleModal';
 import ClubTournamentLineupModal from './ClubTournamentLineupModal';
 import ClubTournamentResultsModal from './ClubTournamentResultsModal';
+import ClubTournamentRoster from './ClubTournamentRoster';
+import ClubTournamentAddPlayerModal from './ClubTournamentAddPlayerModal';
+import { parseRosterLock, rosterLockMessage, type ClubTournamentRosterLock } from '../lib/clubTournamentRoster';
 import {
   formatEuDate,
   formatEuDateTime,
@@ -205,6 +208,12 @@ export default function ClubLeagueView({
   const [focusMatchdayId, setFocusMatchdayId] = useState<string | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [editingTeam, setEditingTeam] = useState<TeamWithPlayers | null>(null);
+  const canEditRoster = isTournament && isOrganizer;
+  const [rosterLock, setRosterLock] = useState<ClubTournamentRosterLock>(null);
+  const [rosterLevels, setRosterLevels] = useState<Record<string, number>>({});
+  const [hasDrafts, setHasDrafts] = useState(false);
+  const [addingToTeamId, setAddingToTeamId] = useState<string | null>(null);
+  const [rosterNotice, setRosterNotice] = useState('');
   const [lineupCtx, setLineupCtx] = useState<{
     confrontation: ClubLeagueConfrontation;
     team: TeamWithPlayers;
@@ -294,6 +303,31 @@ export default function ClubLeagueView({
           if (row.closed) closed.add(row.matchday_id);
         }
         setDerby((derbyData || null) as typeof derby);
+
+        if (isOrganizer) {
+          setHasDrafts((rows as Array<{ has_draft?: boolean }>).some((row) => row.has_draft));
+          const accountIds = [
+            ...new Set(
+              ((teamsRes.data || []) as TeamWithPlayers[]).flatMap((team) =>
+                (team.club_league_players || [])
+                  .map((p) => p.player_account_id)
+                  .filter((id): id is string => !!id),
+              ),
+            ),
+          ];
+          const [lockRes, levelsRes] = await Promise.all([
+            supabase.rpc('club_tournament_roster_lock', { p_tournament_id: tournament.id }),
+            accountIds.length
+              ? supabase.from('player_accounts').select('id, level').in('id', accountIds)
+              : Promise.resolve({ data: [] as Array<{ id: string; level: number | null }> }),
+          ]);
+          if (!lockRes.error) setRosterLock(parseRosterLock(lockRes.data));
+          const nextLevels: Record<string, number> = {};
+          for (const row of levelsRes.data || []) {
+            if (row.level != null) nextLevels[row.id] = Number(row.level);
+          }
+          setRosterLevels(nextLevels);
+        }
       } else if (!statusRes.error && Array.isArray(statusRes.data)) {
         for (const row of statusRes.data as LineupStatusRow[]) {
           if (row.submitted) submitted.add(`${row.confrontation_id}:${row.team_id}`);
@@ -354,6 +388,13 @@ export default function ClubLeagueView({
       window.clearInterval(clock);
     };
   }, [isTournament, load]);
+
+  const rosterChanged = (message: string) => {
+    setAddingToTeamId(null);
+    setRosterNotice(message);
+    void load(true);
+  };
+  const addingToTeam = addingToTeamId ? teamById.get(addingToTeamId) : undefined;
 
   const deleteTeam = async (teamId: string) => {
     if (!confirm('Apagar este clube e o respetivo plantel?')) return;
@@ -709,10 +750,20 @@ export default function ClubLeagueView({
                 : `${teams.length} equipas · máximo ${maxPerTeam} jogadores por equipa · o capitão nomeia as duplas de cada jornada antes do início`
               : `${teams.length} clubes · pode inscrever só o capitão e completar o plantel depois (lineup exige 6)`}
           </p>
+          {canEditRoster && rosterLock && (
+            <div role="status" className="bg-amber-50 border border-amber-200 text-amber-950 text-base leading-relaxed px-3 py-3 rounded-lg">
+              {rosterLockMessage(rosterLock)}
+            </div>
+          )}
+          {canEditRoster && rosterNotice && (
+            <div role="status" className="bg-emerald-50 border border-emerald-200 text-emerald-900 text-base leading-relaxed px-3 py-2 rounded-lg">
+              {rosterNotice}
+            </div>
+          )}
           {teams.length === 0 && (
             <p className="text-gray-500 text-sm">
               {isTournament
-                ? 'Ainda sem equipas. Cria as equipas só com o nome. Os jogadores escolhem a equipa na inscrição. Depois defines o capitão de cada uma.'
+                ? 'Ainda sem equipas. Cria as equipas só com o nome. Os jogadores escolhem a equipa na inscrição ou adicionas tu os jogadores a cada equipa. Depois defines o capitão de cada uma.'
                 : 'Ainda sem clubes. O organizador faz as inscrições.'}
             </p>
           )}
@@ -725,7 +776,7 @@ export default function ClubLeagueView({
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <h3 className="font-semibold">{team.name}</h3>
-                    <p className="text-xs text-gray-500">
+                    <p className={canEditRoster ? 'text-sm text-gray-600' : 'text-xs text-gray-500'}>
                       {isTournament
                         ? `${roster.length}/${maxPerTeam} jogadores`
                         : `${roster.length} jogadores`}{' '}
@@ -763,6 +814,21 @@ export default function ClubLeagueView({
                     </div>
                   )}
                 </div>
+                {canEditRoster ? (
+                  <ClubTournamentRoster
+                    team={team}
+                    roster={roster}
+                    levels={rosterLevels}
+                    maxPlayers={maxPerTeam}
+                    locked={!!rosterLock}
+                    hasDrafts={hasDrafts}
+                    onAdd={() => {
+                      setRosterNotice('');
+                      setAddingToTeamId(team.id);
+                    }}
+                    onChanged={rosterChanged}
+                  />
+                ) : (
                 <div className="mt-2 flex flex-wrap gap-1">
                   {roster.map(p => (
                     <span
@@ -775,6 +841,7 @@ export default function ClubLeagueView({
                     </span>
                   ))}
                 </div>
+                )}
               </div>
             );
           })}
@@ -1339,6 +1406,21 @@ export default function ClubLeagueView({
             setShowAdd(false);
             load();
           }}
+        />
+      )}
+
+      {canEditRoster && addingToTeam && (
+        <ClubTournamentAddPlayerModal
+          tournamentId={tournament.id}
+          team={addingToTeam}
+          teams={teams}
+          maxPlayers={maxPerTeam}
+          hasDrafts={hasDrafts}
+          onClose={() => {
+            setAddingToTeamId(null);
+            void load(true);
+          }}
+          onAdded={rosterChanged}
         />
       )}
 
