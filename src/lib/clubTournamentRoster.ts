@@ -10,9 +10,9 @@ export function parseRosterLock(value: unknown): ClubTournamentRosterLock {
 export function rosterLockMessage(lock: ClubTournamentRosterLock): string {
   const reason =
     lock === 'results'
-      ? 'Já há resultados lançados neste torneio.'
-      : 'Já há duplas submetidas numa jornada deste torneio.';
-  return `${reason} Para não estragar esses jogos, os plantéis estão bloqueados. Se precisares mesmo de mudar um plantel, usa «Redefinir jornadas» e grava o calendário de novo: isso apaga as duplas e os resultados já lançados e volta a libertar os plantéis.`;
+      ? 'Já há um resultado lançado numa jornada que ainda não ficou concluída.'
+      : 'Já chegou a hora de uma jornada que ainda não tem resultado.';
+  return `${reason} Enquanto essa jornada não termina, os plantéis ficam bloqueados para não estragar o jogo. Depois do resultado, e até à hora da jornada seguinte, podes voltar a adicionar ou retirar jogadores. Os resultados já jogados ficam guardados.`;
 }
 
 function phoneKey(phone: string | null | undefined): string {

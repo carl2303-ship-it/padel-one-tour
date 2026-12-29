@@ -45,6 +45,7 @@ export default function ClubTournamentLineupModal({
   const [levels, setLevels] = useState<Record<string, number>>({});
   const [locked, setLocked] = useState(false);
   const [closed, setClosed] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -68,10 +69,13 @@ export default function ClubTournamentLineupModal({
       setLoading(true);
       setError('');
       const accountIds = players.map((player) => player.player_account_id).filter((id): id is string => !!id);
-      const [{ data: neededData }, { data: closedData }, { data: current }, { data: previous }, accountsRes] = await Promise.all([
+      const [{ data: neededData }, { data: closedData }, { data: startedData }, { data: current }, { data: previous }, accountsRes] = await Promise.all([
         supabase.rpc('club_tournament_doubles_needed', { p_tournament_id: confrontation.tournament_id }),
         confrontation.matchday_id
           ? supabase.rpc('club_tournament_matchday_closed', { p_matchday_id: confrontation.matchday_id })
+          : Promise.resolve({ data: false }),
+        confrontation.matchday_id
+          ? supabase.rpc('club_tournament_matchday_started', { p_matchday_id: confrontation.matchday_id })
           : Promise.resolve({ data: false }),
         supabase
           .from('club_tournament_doubles')
@@ -91,7 +95,10 @@ export default function ClubTournamentLineupModal({
       const count = Number(neededData) || 0;
       setNeeded(count);
       setClosed(!!closedData);
-      setLocked((current || []).some((row) => row.is_locked) || !!closedData);
+      setSubmitted((current || []).some((row) => row.is_locked));
+      const startMs = confrontation.scheduled_time ? new Date(confrontation.scheduled_time).getTime() : NaN;
+      const clockStarted = !Number.isNaN(startMs) && Date.now() >= startMs;
+      setLocked(!!startedData || clockStarted || confrontation.status === 'completed');
 
       const nextLevels: Record<string, number> = {};
       const levelByAccount = new Map((accountsRes.data || []).map((row) => [row.id, Number(row.level)]));
@@ -126,7 +133,8 @@ export default function ClubTournamentLineupModal({
   }, [confrontation.matchday_id, confrontation.tournament_id, players, team.id]);
 
   const usedIds = new Set(pairs.flatMap((pair) => [pair.player1_id, pair.player2_id]).filter(Boolean));
-  const canEdit = !locked && !closed;
+  const canEdit = !locked;
+  const canDraft = canEdit && !closed;
   const pairLimit = clubTournamentUniquePairLimit(players.length);
   const remainingPairs = Math.max(0, pairLimit - usedPartners.size);
   const remainingMatchdays = Math.max(1, matchdayCount);
@@ -155,8 +163,11 @@ export default function ClubTournamentLineupModal({
     if (message.includes('partner_already_used')) {
       return 'Duas pessoas desta lista já jogaram juntas noutra jornada. Troca o parceiro de uma delas.';
     }
-    if (message.includes('matchday_closed') || message.includes('lineup_locked')) {
-      return 'Esta jornada já está fechada. As duplas já não se alteram.';
+    if (message.includes('lineup_locked')) {
+      return 'A hora desta jornada já chegou, ou o resultado já foi lançado. As duplas já não se alteram. Os resultados já jogados ficam guardados.';
+    }
+    if (message.includes('matchday_closed')) {
+      return 'Esta jornada já está fechada. Para alterar, grava de novo as duplas submetidas até à hora do jogo.';
     }
     if (message.includes('player_repeated_in_matchday')) {
       return 'Há um jogador repetido nesta jornada. Um jogador só joga uma vez em cada jornada.';
@@ -221,6 +232,7 @@ export default function ClubTournamentLineupModal({
             <h2 className="text-xl font-semibold break-words">Duplas — {team.name}</h2>
             <p className="text-base font-semibold text-gray-900 mt-1">{matchdayLabel}</p>
             <p className="text-base text-gray-700 mt-1 leading-relaxed">
+              O capitão pode alterar as duplas submetidas até à hora deste jogo. Depois de um jogo, pode alterar outra vez a jornada seguinte.
               O capitão adversário não vê estas duplas até as duas equipas submeterem, ou até o organizador forçar o fecho.
               Depois disso a app ordena pela soma de nível: a Dupla 1 joga no campo 1 contra a Dupla 1 adversária.
             </p>
@@ -238,11 +250,19 @@ export default function ClubTournamentLineupModal({
           {rosterMessage && (
             <div className="bg-amber-50 text-amber-950 text-base px-3 py-3 rounded-lg leading-relaxed">{rosterMessage}</div>
           )}
-          {(locked || closed) && (
+          {locked && (
             <div className="bg-amber-50 text-amber-950 text-base px-3 py-3 rounded-lg leading-relaxed">
-              {closed
-                ? 'As duas equipas já estão fechadas nesta jornada. As duplas ficaram ordenadas por nível.'
-                : 'Esta equipa já submeteu. O adversário continua sem ver estas duplas até também submeter, ou até o organizador forçar o fecho.'}
+              A hora desta jornada já chegou, ou o resultado já foi lançado. As duplas já não se alteram. Os resultados já jogados ficam guardados.
+            </div>
+          )}
+          {!locked && closed && (
+            <div className="bg-amber-50 text-amber-950 text-base px-3 py-3 rounded-lg leading-relaxed">
+              As duas equipas já estão fechadas nesta jornada. Ainda podes alterar as duplas até à hora do jogo. Depois de gravares, a app volta a ordenar pela soma de nível.
+            </div>
+          )}
+          {!locked && !closed && submitted && (
+            <div className="bg-amber-50 text-amber-950 text-base px-3 py-3 rounded-lg leading-relaxed">
+              Esta equipa já submeteu. Ainda podes alterar estas duplas até à hora do jogo. O adversário continua sem as ver até também submeter, ou até o organizador forçar o fecho.
             </div>
           )}
           {error && <div className="bg-red-50 text-red-800 text-base px-3 py-3 rounded-lg leading-relaxed">{error}</div>}
@@ -312,7 +332,7 @@ export default function ClubTournamentLineupModal({
             </button>
           )}
           {isOrganizer && (
-            <p className="text-base text-gray-600">O organizador pode gravar o rascunho se o capitão ainda não submeteu.</p>
+            <p className="text-base text-gray-600">O organizador pode gravar e alterar as duplas até à hora deste jogo. Os resultados já jogados não se apagam.</p>
           )}
         </div>
 
@@ -322,14 +342,16 @@ export default function ClubTournamentLineupModal({
           </button>
           {canEdit && (
             <>
-              <button
-                type="button"
-                disabled={saving || loading || !!rosterMessage}
-                onClick={() => void persist(false)}
-                className="px-4 py-3 text-base border rounded-lg disabled:opacity-50"
-              >
-                Guardar rascunho
-              </button>
+              {canDraft && (
+                <button
+                  type="button"
+                  disabled={saving || loading || !!rosterMessage}
+                  onClick={() => void persist(false)}
+                  className="px-4 py-3 text-base border rounded-lg disabled:opacity-50"
+                >
+                  Guardar rascunho
+                </button>
+              )}
               <button
                 type="button"
                 disabled={saving || loading || !!rosterMessage}
@@ -337,7 +359,7 @@ export default function ClubTournamentLineupModal({
                 className="px-4 py-3 text-base rounded-lg bg-emerald-600 text-white inline-flex items-center justify-center gap-2 disabled:opacity-50"
               >
                 {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-                Submeter duplas
+                {submitted || closed ? 'Guardar alterações' : 'Submeter duplas'}
               </button>
             </>
           )}

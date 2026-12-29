@@ -117,7 +117,7 @@ export default function ClubTournamentRoster({
             <p className="text-base text-gray-700 leading-relaxed">
               {removing.name} deixa de fazer parte da equipa {team.name}. Podes voltar a adicioná-lo mais tarde.
               {removing.is_captain ? ' É o capitão: a equipa fica sem capitão até escolheres outro.' : ''}
-              {hasDrafts ? ' Há rascunhos de duplas guardados; confirma-os depois.' : ''}
+              {hasDrafts ? ' Há duplas guardadas em jornadas que ainda não começaram; o capitão tem de as nomear outra vez. Os resultados já jogados ficam guardados.' : ''}
             </p>
             {error && (
               <div role="alert" className="bg-red-50 text-red-800 text-base leading-relaxed px-3 py-2 rounded-lg">

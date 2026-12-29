@@ -164,7 +164,7 @@ export default function ClubTournamentAddPlayerModal({
 
           {hasDrafts && (
             <p className="text-sm text-amber-900 bg-amber-50 rounded-lg px-3 py-2 leading-relaxed">
-              Há rascunhos de duplas guardados. Depois de mudar o plantel, confirma esses rascunhos.
+              Há duplas guardadas em jornadas que ainda não começaram. Depois de mudares o plantel, o capitão tem de as nomear outra vez. Os resultados já jogados ficam guardados.
             </p>
           )}
 

@@ -192,6 +192,7 @@ export default function ClubLeagueView({
   /** Submitted lineup keys: `${confrontationId}:${teamId}` — metadata only, no players */
   const [lineupSubmitted, setLineupSubmitted] = useState<Set<string>>(new Set());
   const [closedMatchdays, setClosedMatchdays] = useState<Set<string>>(new Set());
+  const [startedMatchdays, setStartedMatchdays] = useState<Set<string>>(new Set());
   const [derby, setDerby] = useState<{
     complete?: boolean;
     home_name?: string;
@@ -287,6 +288,7 @@ export default function ClubLeagueView({
 
       const submitted = new Set<string>();
       const closed = new Set<string>();
+      const started = new Set<string>();
       if (isTournament) {
         const [{ data: statusRows }, { data: derbyData }] = await Promise.all([
           supabase.rpc('club_tournament_lineup_status', { p_tournament_id: tournament.id }),
@@ -297,10 +299,11 @@ export default function ClubLeagueView({
           if (conf.matchday_id) confByMatchday.set(conf.matchday_id, conf.id);
         }
         const rows = Array.isArray(statusRows) ? statusRows : [];
-        for (const row of rows as Array<{ matchday_id: string; team_id: string; locked: boolean; closed: boolean }>) {
+        for (const row of rows as Array<{ matchday_id: string; team_id: string; locked: boolean; closed: boolean; started?: boolean }>) {
           const confId = confByMatchday.get(row.matchday_id);
           if (row.locked && confId) submitted.add(`${confId}:${row.team_id}`);
           if (row.closed) closed.add(row.matchday_id);
+          if (row.started) started.add(row.matchday_id);
         }
         setDerby((derbyData || null) as typeof derby);
 
@@ -335,6 +338,7 @@ export default function ClubLeagueView({
       }
       setLineupSubmitted(submitted);
       setClosedMatchdays(closed);
+      setStartedMatchdays(started);
 
       if (!isOrganizer && isTournament && user?.id) {
         const { data: account } = await supabase
@@ -1009,7 +1013,7 @@ export default function ClubLeagueView({
                                 onClick={() => setLineupCtx({ confrontation: c, team: myTeam })}
                                 className="text-sm px-3 py-1.5 bg-emerald-600 text-white rounded-lg"
                               >
-                                {c.matchday_id && closedMatchdays.has(c.matchday_id) ? 'Ver duplas' : 'Nomear duplas'}
+                                {c.matchday_id && (startedMatchdays.has(c.matchday_id) || c.status === 'completed') ? 'Ver duplas' : 'Nomear ou alterar duplas'}
                               </button>
                             )}
                             {isOrganizer && isTournament && homeTeam && (
@@ -1215,7 +1219,7 @@ export default function ClubLeagueView({
                                 onClick={() => setLineupCtx({ confrontation: c, team: home })}
                                 className="text-sm px-3 py-1.5 bg-emerald-600 text-white rounded-lg"
                               >
-                                {c.matchday_id && closedMatchdays.has(c.matchday_id) ? 'Ver duplas' : 'Nomear duplas'}
+                                {c.matchday_id && (startedMatchdays.has(c.matchday_id) || c.status === 'completed') ? 'Ver duplas' : 'Nomear ou alterar duplas'}
                               </button>
                             )}
                             {!isOrganizer && isTournament && away && captainTeamIds.has(away.id) && (
@@ -1224,7 +1228,7 @@ export default function ClubLeagueView({
                                 onClick={() => setLineupCtx({ confrontation: c, team: away })}
                                 className="text-sm px-3 py-1.5 bg-emerald-600 text-white rounded-lg"
                               >
-                                {c.matchday_id && closedMatchdays.has(c.matchday_id) ? 'Ver duplas' : 'Nomear duplas'}
+                                {c.matchday_id && (startedMatchdays.has(c.matchday_id) || c.status === 'completed') ? 'Ver duplas' : 'Nomear ou alterar duplas'}
                               </button>
                             )}
                             {isOrganizer && isTournament && home && (
