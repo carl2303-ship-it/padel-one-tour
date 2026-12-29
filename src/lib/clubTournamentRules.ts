@@ -3,6 +3,16 @@ export type ClubTournamentPair = {
   player2_id: string;
 };
 
+/** Um set por dupla. Empate no set não dá vencedor a essa dupla. */
+export function clubTournamentDuoSet(
+  homeSet: number,
+  awaySet: number,
+): { homeSets: number; awaySets: number; winner: 'home' | 'away' | null } {
+  if (homeSet > awaySet) return { homeSets: 1, awaySets: 0, winner: 'home' };
+  if (awaySet > homeSet) return { homeSets: 0, awaySets: 1, winner: 'away' };
+  return { homeSets: 0, awaySets: 0, winner: null };
+}
+
 /** Quantidade do Torneio Clubes: vazio ou texto parcial fica como está até sair do campo ou gravar. */
 export type ClubTournamentQuantityDraft = number | '';
 

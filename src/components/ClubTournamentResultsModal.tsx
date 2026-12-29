@@ -2,8 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Loader2, Save, Trophy, X } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import type { ClubLeagueConfrontation, ClubLeaguePlayer, ClubLeagueTeam } from '../lib/supabase';
-import { duoMatchSets } from '../lib/clubLeagueStandings';
-import { buildClubTournamentStandings } from '../lib/clubTournamentRules';
+import { buildClubTournamentStandings, clubTournamentDuoSet } from '../lib/clubTournamentRules';
 import { syncClubTournamentRatings } from '../lib/clubTournamentRating';
 
 type Props = {
@@ -21,33 +20,12 @@ type Props = {
 type DuoScores = {
   homeSet1: string;
   awaySet1: string;
-  homeSet2: string;
-  awaySet2: string;
-  homeStb: string;
-  awayStb: string;
 };
 
 const emptyDuo = (): DuoScores => ({
   homeSet1: '',
   awaySet1: '',
-  homeSet2: '',
-  awaySet2: '',
-  homeStb: '',
-  awayStb: '',
 });
-
-function needsStb(d: DuoScores) {
-  if (!d.homeSet1 || !d.awaySet1 || !d.homeSet2 || !d.awaySet2) return false;
-  const result = duoMatchSets(
-    Number(d.homeSet1),
-    Number(d.awaySet1),
-    Number(d.homeSet2),
-    Number(d.awaySet2),
-    null,
-    null,
-  );
-  return result.winner == null;
-}
 
 async function refreshClubTournamentStandings(tournamentId: string, categoryId: string | null) {
   const [{ data: teams }, { data: completed }] = await Promise.all([
@@ -62,36 +40,20 @@ async function refreshClubTournamentStandings(tournamentId: string, categoryId: 
   const { data: results } = confrontationIds.length
     ? await supabase
         .from('club_tournament_results')
-        .select('confrontation_id, home_set1, away_set1, home_set2, away_set2, home_stb, away_stb')
+        .select('confrontation_id, home_set1, away_set1')
         .in('confrontation_id', confrontationIds)
     : { data: [] as Array<{
         confrontation_id: string;
         home_set1: number | null;
         away_set1: number | null;
-        home_set2: number | null;
-        away_set2: number | null;
-        home_stb: number | null;
-        away_stb: number | null;
       }> };
 
   const setsByConfrontation = new Map<string, { home: number; away: number }>();
   for (const row of results || []) {
-    if (
-      row.home_set1 == null ||
-      row.away_set1 == null ||
-      row.home_set2 == null ||
-      row.away_set2 == null
-    ) {
+    if (row.home_set1 == null || row.away_set1 == null) {
       continue;
     }
-    const scored = duoMatchSets(
-      row.home_set1,
-      row.away_set1,
-      row.home_set2,
-      row.away_set2,
-      row.home_stb,
-      row.away_stb,
-    );
+    const scored = clubTournamentDuoSet(row.home_set1, row.away_set1);
     const current = setsByConfrontation.get(row.confrontation_id) || { home: 0, away: 0 };
     current.home += scored.homeSets;
     current.away += scored.awaySets;
@@ -191,10 +153,6 @@ export default function ClubTournamentResultsModal({
           return {
             homeSet1: row.home_set1 == null ? '' : String(row.home_set1),
             awaySet1: row.away_set1 == null ? '' : String(row.away_set1),
-            homeSet2: row.home_set2 == null ? '' : String(row.home_set2),
-            awaySet2: row.away_set2 == null ? '' : String(row.away_set2),
-            homeStb: row.home_stb == null ? '' : String(row.home_stb),
-            awayStb: row.away_stb == null ? '' : String(row.away_stb),
           };
         }),
       );
@@ -243,22 +201,20 @@ export default function ClubTournamentResultsModal({
     const payload = [];
     for (let index = 0; index < scores.length; index += 1) {
       const row = scores[index];
-      if (!row.homeSet1 || !row.awaySet1 || !row.homeSet2 || !row.awaySet2) {
-        setError(`Preenche os 2 sets da Dupla ${index + 1}. Se o jogo começou 1-0 por causa do joker, o resultado do 1.º set já deve incluir esse jogo.`);
+      if (row.homeSet1 === '' || row.awaySet1 === '') {
+        setError(`Preenche o set da Dupla ${index + 1}. Se o jogo começou 1-0 por causa do joker, o resultado do set já deve incluir esse jogo.`);
         return;
       }
-      if (needsStb(row) && (!row.homeStb || !row.awayStb)) {
-        setError(`A Dupla ${index + 1} ficou 1-1 nos sets. Preenche o Super TB.`);
+      const homeSet = Number(row.homeSet1);
+      const awaySet = Number(row.awaySet1);
+      if (!Number.isInteger(homeSet) || !Number.isInteger(awaySet) || homeSet < 0 || awaySet < 0) {
+        setError(`O set da Dupla ${index + 1} tem de ser um número inteiro, 0 ou mais.`);
         return;
       }
       payload.push({
         duo_order: index + 1,
-        home_set1: Number(row.homeSet1),
-        away_set1: Number(row.awaySet1),
-        home_set2: Number(row.homeSet2),
-        away_set2: Number(row.awaySet2),
-        home_stb: needsStb(row) ? Number(row.homeStb) : null,
-        away_stb: needsStb(row) ? Number(row.awayStb) : null,
+        home_set1: homeSet,
+        away_set1: awaySet,
       });
     }
 
@@ -288,7 +244,7 @@ export default function ClubTournamentResultsModal({
       if (msg.includes('lineups_incomplete')) {
         setError('A jornada ainda não está fechada. Os dois capitães têm de submeter, ou o organizador tem de forçar o fecho, antes dos resultados.');
       } else if (msg.includes('result_incomplete')) {
-        setError('Há um resultado incompleto. Preenche os sets e, se ficarem 1-1, o Super TB.');
+        setError('Há um resultado incompleto. Preenche o set de cada dupla.');
       } else {
         setError(`${msg} Corrige os resultados e grava outra vez.`);
       }
@@ -310,7 +266,7 @@ export default function ClubTournamentResultsModal({
     }
 
     const homeWon = payload.filter((row) => {
-      const scored = duoMatchSets(row.home_set1, row.away_set1, row.home_set2, row.away_set2, row.home_stb, row.away_stb);
+      const scored = clubTournamentDuoSet(row.home_set1, row.away_set1);
       return scored.winner === 'home';
     }).length;
     const winnerName = nextOutcome === 'home' ? homeTeam.name : awayTeam.name;
@@ -396,72 +352,37 @@ export default function ClubTournamentResultsModal({
                   <p className="text-lg font-semibold">Dupla {index + 1}</p>
                   {jokerHere && (
                     <p className="text-base text-emerald-800 bg-emerald-50 rounded-lg px-3 py-2">
-                      Joker: a Dupla {index + 1} de {jokerName} começa este jogo a ganhar 1-0. O resultado do 1.º set já deve incluir esse jogo.
+                      Joker: a Dupla {index + 1} de {jokerName} começa este jogo a ganhar 1-0. O resultado do set já deve incluir esse jogo.
                     </p>
                   )}
-                  {([
-                    ['1.º set', 'homeSet1', 'awaySet1'],
-                    ['2.º set', 'homeSet2', 'awaySet2'],
-                  ] as const).map(([label, homeKey, awayKey]) => (
-                    <div key={label} className="flex items-center gap-2 text-base">
-                      <span className="w-20 text-gray-600">{label}</span>
-                      <input
-                        type="number"
-                        min={0}
-                        value={row[homeKey]}
-                        onChange={(e) =>
-                          setScores((prev) =>
-                            prev.map((item, i) => (i === index ? { ...item, [homeKey]: e.target.value } : item)),
-                          )
-                        }
-                        disabled={!canSaveResults}
-                        className="w-16 border rounded px-2 py-2 text-center text-lg disabled:bg-gray-50"
-                      />
-                      <span>-</span>
-                      <input
-                        type="number"
-                        min={0}
-                        value={row[awayKey]}
-                        onChange={(e) =>
-                          setScores((prev) =>
-                            prev.map((item, i) => (i === index ? { ...item, [awayKey]: e.target.value } : item)),
-                          )
-                        }
-                        disabled={!canSaveResults}
-                        className="w-16 border rounded px-2 py-2 text-center text-lg disabled:bg-gray-50"
-                      />
-                    </div>
-                  ))}
-                  {needsStb(row) && (
-                    <div className="flex items-center gap-2 text-base">
-                      <span className="w-20 text-amber-800">Super TB</span>
-                      <input
-                        type="number"
-                        min={0}
-                        value={row.homeStb}
-                        onChange={(e) =>
-                          setScores((prev) =>
-                            prev.map((item, i) => (i === index ? { ...item, homeStb: e.target.value } : item)),
-                          )
-                        }
-                        disabled={!canSaveResults}
-                        className="w-16 border rounded px-2 py-2 text-center text-lg disabled:bg-gray-50"
-                      />
-                      <span>-</span>
-                      <input
-                        type="number"
-                        min={0}
-                        value={row.awayStb}
-                        onChange={(e) =>
-                          setScores((prev) =>
-                            prev.map((item, i) => (i === index ? { ...item, awayStb: e.target.value } : item)),
-                          )
-                        }
-                        disabled={!canSaveResults}
-                        className="w-16 border rounded px-2 py-2 text-center text-lg disabled:bg-gray-50"
-                      />
-                    </div>
-                  )}
+                  <div className="flex items-center gap-2 text-base">
+                    <span className="w-20 text-gray-600">Set</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={row.homeSet1}
+                      onChange={(e) =>
+                        setScores((prev) =>
+                          prev.map((item, i) => (i === index ? { ...item, homeSet1: e.target.value } : item)),
+                        )
+                      }
+                      disabled={!canSaveResults}
+                      className="w-16 border rounded px-2 py-2 text-center text-lg disabled:bg-gray-50"
+                    />
+                    <span>-</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={row.awaySet1}
+                      onChange={(e) =>
+                        setScores((prev) =>
+                          prev.map((item, i) => (i === index ? { ...item, awaySet1: e.target.value } : item)),
+                        )
+                      }
+                      disabled={!canSaveResults}
+                      className="w-16 border rounded px-2 py-2 text-center text-lg disabled:bg-gray-50"
+                    />
+                  </div>
                 </div>
               );
             })

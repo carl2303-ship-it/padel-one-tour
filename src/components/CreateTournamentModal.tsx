@@ -551,7 +551,7 @@ export default function CreateTournamentModal({ onClose, onSuccess, isIndependen
         max_teams: clubMaxPlayers * 2,
         knockout_stage: null,
         qualified_per_group: null,
-        game_format: '2sets_stb',
+        game_format: '1set',
       });
       if (catError) {
         setError(catError.message);
