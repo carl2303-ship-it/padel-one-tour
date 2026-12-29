@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { supabase, TournamentCategory, CategoryScheduleEntry } from '../lib/supabase';
+import { fetchActiveClubCourts } from '../lib/clubCourts';
 import { useI18n } from '../lib/i18nContext';
 import { X, Plus, Trash2, Edit2, Calendar, Clock } from 'lucide-react';
 
@@ -92,31 +93,19 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
   };
 
   const fetchClubCourts = async () => {
-    // Get tournament to find user_id
     const { data: tournament } = await supabase
       .from('tournaments')
-      .select('user_id')
+      .select('club_id')
       .eq('id', tournamentId)
       .single();
 
-    if (!tournament?.user_id) return;
-
-    const { data, error } = await supabase
-      .from('club_courts')
-      .select('id, name, type')
-      .eq('user_id', tournament.user_id)
-      .eq('is_active', true)
-      .order('sort_order')
-      .order('name');
-
-    if (error) {
-      console.error('Error fetching courts:', error);
+    if (!tournament?.club_id) {
+      setClubCourts([]);
       return;
     }
 
-    if (data) {
-      setClubCourts(data);
-    }
+    const courts = await fetchActiveClubCourts(tournament.club_id);
+    setClubCourts(courts.map(({ id, name, type }) => ({ id, name, type })));
   };
 
   const loadCategories = async () => {

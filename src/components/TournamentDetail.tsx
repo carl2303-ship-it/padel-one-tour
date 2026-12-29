@@ -24,6 +24,7 @@ import MatchScheduleView from './MatchScheduleView';
 import { ManualGroupAssignmentModal } from './ManualGroupAssignmentModal';
 import { finalizeTournamentRatings, reprocessTournamentRatings, awardTournamentRewardPoints, applyTournamentPodiumBonuses } from '../lib/ratingEngine';
 import { generateTournamentSchedule, packMatchesIntoCourtSlots } from '../lib/scheduler';
+import { fetchActiveClubCourts } from '../lib/clubCourts';
 import { generateAmericanSchedule } from '../lib/americanScheduler';
 import { generateIndividualGroupsKnockoutSchedule } from '../lib/individualGroupsKnockoutScheduler';
 import { generateMixedAmericanSchedule, MixedPlayer } from '../lib/mixedAmericanScheduler';
@@ -409,21 +410,8 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
         setOutdoorCourtKeys([]);
         return;
       }
-      const { data: clubData } = await supabase
-        .from('clubs')
-        .select('owner_id')
-        .eq('id', clubId)
-        .maybeSingle();
-      if (!clubData?.owner_id) {
-        setOutdoorCourtKeys([]);
-        return;
-      }
-      const { data: courtData } = await supabase
-        .from('club_courts')
-        .select('name, type')
-        .eq('user_id', clubData.owner_id)
-        .eq('is_active', true);
-      if (!courtData || courtData.length === 0) {
+      const courtData = await fetchActiveClubCourts(clubId);
+      if (courtData.length === 0) {
         setOutdoorCourtKeys([]);
         return;
       }
@@ -497,16 +485,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
         .eq('id', tournamentData.club_id)
         .maybeSingle();
 
-      if (!clubData) {
-        console.error('[COURT BOOKINGS] Club not found');
-        return;
-      }
-
-      const { data: clubCourts } = await supabase
-        .from('club_courts')
-        .select('id, name')
-        .eq('user_id', clubData.owner_id)
-        .eq('is_active', true);
+      const clubCourts = await fetchActiveClubCourts(tournamentData.club_id);
 
       if (!clubCourts || clubCourts.length === 0) {
         console.error('[COURT BOOKINGS] No courts found for club');
@@ -527,7 +506,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
 
           return {
             court_id: courtNameToId[match.court],
-            user_id: clubData.owner_id,
+            user_id: clubData?.owner_id || tournamentData.user_id || null,
             booked_by_name: `Torneio: ${tournamentData.name}`,
             start_time: startTime.toISOString(),
             end_time: endTime.toISOString(),
@@ -5083,19 +5062,16 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
       const outdoorCourtIndices = new Set<number>();
       const courtNames: string[] = (currentTournament as any).court_names || [];
       if (currentTournament.club_id && courtNames.length > 0) {
-        const { data: clubData } = await supabase.from('clubs').select('owner_id').eq('id', currentTournament.club_id).single();
-        if (clubData) {
-          const { data: courtData } = await supabase.from('club_courts').select('name, type').eq('user_id', clubData.owner_id).eq('is_active', true);
-          if (courtData) {
-            const courtTypeMap = new Map<string, string>();
-            courtData.forEach(c => courtTypeMap.set(c.name, c.type || 'indoor'));
-            courtNames.forEach((name, idx) => {
-              const type = courtTypeMap.get(name) || 'unknown';
-              if (type === 'outdoor') {
-                outdoorCourtIndices.add(idx + 1);
-              }
-            });
-          }
+        const courtData = await fetchActiveClubCourts(currentTournament.club_id);
+        if (courtData.length > 0) {
+          const courtTypeMap = new Map<string, string>();
+          courtData.forEach(c => courtTypeMap.set(c.name, c.type || 'indoor'));
+          courtNames.forEach((name, idx) => {
+            const type = courtTypeMap.get(name) || 'unknown';
+            if (type === 'outdoor') {
+              outdoorCourtIndices.add(idx + 1);
+            }
+          });
         }
       }
       

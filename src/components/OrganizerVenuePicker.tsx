@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Loader2, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { fetchActiveClubCourtsByClubIds } from '../lib/clubCourts';
 
 export type OrganizerVenue = {
   id: string;
@@ -114,25 +115,15 @@ export default function OrganizerVenuePicker({
         }))
       );
 
-      // Courts from managed clubs (club_courts via owner)
-      const owners = [...new Set((clubRows || []).map(c => c.owner_id).filter(Boolean))] as string[];
+      // Courts from directory clubs (club_courts via club_id, including clubs without owner)
+      const clubIds = (clubRows || []).map(c => c.id);
       const courtMap = new Map<string, string[]>();
-      if (owners.length > 0) {
-        const { data: ownedCourts } = await supabase
-          .from('club_courts')
-          .select('user_id, name, is_active')
-          .in('user_id', owners)
-          .eq('is_active', true)
-          .order('sort_order');
-        const byOwner = new Map<string, string[]>();
-        for (const c of ownedCourts || []) {
-          const list = byOwner.get(c.user_id) || [];
+      if (clubIds.length > 0) {
+        const ownedCourts = await fetchActiveClubCourtsByClubIds(clubIds);
+        for (const c of ownedCourts) {
+          const list = courtMap.get(c.club_id) || [];
           if (c.name?.trim()) list.push(c.name.trim());
-          byOwner.set(c.user_id, list);
-        }
-        for (const club of clubRows || []) {
-          if (!club.owner_id) continue;
-          courtMap.set(club.id, byOwner.get(club.owner_id) || []);
+          courtMap.set(c.club_id, list);
         }
       }
       setClubCourtNames(courtMap);

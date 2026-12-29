@@ -8,6 +8,7 @@ import { compressImage, formatFileSize } from '../lib/imageCompressor';
 import { geocodeAddress } from '../lib/geocoding';
 import OrganizerVenuePicker, { clubIdsFromOrganizerVenues } from './OrganizerVenuePicker';
 import { isClubLeagueFormat, isClubTournamentFormat } from '../lib/clubFormats';
+import { fetchActiveClubCourts } from '../lib/clubCourts';
 import {
   clampClubTournamentQuantity,
   clubTournamentQuantityDraft,
@@ -166,38 +167,8 @@ export default function CreateTournamentModal({ onClose, onSuccess, isIndependen
   };
 
   const fetchClubCourts = async (clubId: string) => {
-    const club = clubs.find(c => c.id === clubId);
-    if (!club) {
-      const { data: clubData } = await supabase
-        .from('clubs')
-        .select('owner_id')
-        .eq('id', clubId)
-        .maybeSingle();
-
-      if (clubData) {
-        const { data: courts } = await supabase
-          .from('club_courts')
-          .select('id, name, type, is_active')
-          .eq('user_id', clubData.owner_id)
-          .eq('is_active', true)
-          .order('sort_order');
-
-        if (courts) {
-          setClubCourts(courts);
-        }
-      }
-    } else {
-      const { data: courts } = await supabase
-        .from('club_courts')
-        .select('id, name, type, is_active')
-        .eq('user_id', club.owner_id)
-        .eq('is_active', true)
-        .order('sort_order');
-
-      if (courts) {
-        setClubCourts(courts);
-      }
-    }
+    const courts = await fetchActiveClubCourts(clubId);
+    setClubCourts(courts);
   };
 
   const toggleCourtSelection = (courtName: string) => {
