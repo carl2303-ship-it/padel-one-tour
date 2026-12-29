@@ -2,6 +2,11 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import { Match, Team, Player, IndividualPlayer, TournamentCategory, supabase } from '../lib/supabase';
 import { ArrowUpDown, Printer, Calendar, Users, Clock, Edit2, LayoutGrid, Sun } from 'lucide-react';
 import { useI18n } from '../lib/i18nContext';
+import {
+  buildCourtsGridModel,
+  matchGridRowTimestamp,
+  type DayScheduleWindow,
+} from '../lib/courtsGridModel';
 import EditMatchScheduleModal from './EditMatchScheduleModal';
 
 type TeamWithPlayers = Team & {
@@ -15,16 +20,6 @@ type MatchWithTeams = Match & {
 };
 
 type SortOption = 'time' | 'court' | 'group' | 'courts_grid';
-
-type DayScheduleWindow = {
-  date: string;
-  start_time: string;
-  end_time: string;
-};
-
-/** Extra hours shown before predicted day start / after predicted day end. */
-const GRID_PAD_BEFORE_MS = 2 * 60 * 60 * 1000;
-const GRID_PAD_AFTER_MS = 3 * 60 * 60 * 1000;
 
 /** Player/team keys that occupy a match (for conflict detection). */
 function getMatchOccupantIds(match: MatchWithTeams, isIndividual: boolean): string[] {
@@ -243,40 +238,10 @@ export default function MatchScheduleView({
   const wasDraggedRef = useRef(false);
   const dragMatchIdRef = useRef<string | null>(null);
 
-  const resolveDayWindow = useCallback((dayKey: string): { start: string; end: string } => {
-    const schedule = dailySchedules.find((s) => s.date === dayKey);
-    if (schedule) {
-      return {
-        start: schedule.start_time || dayStartTime || '09:00',
-        end: schedule.end_time || dayEndTime || '21:00',
-      };
-    }
-    return {
-      start: dayStartTime || '09:00',
-      end: dayEndTime || '21:00',
-    };
-  }, [dailySchedules, dayStartTime, dayEndTime]);
-
-  /** Snap a timestamp to the grid slot (same logic as buildCourtsGridModel). */
-  const snapToGridSlot = useCallback((ts: number): number => {
-    const d = new Date(ts);
-    const dayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    const { start } = resolveDayWindow(dayKey);
-    const [startH, startM] = start.split(':').map(Number);
-    const anchorTs = new Date(
-      d.getFullYear(),
-      d.getMonth(),
-      d.getDate(),
-      startH || 0,
-      startM || 0,
-      0,
-      0
-    ).getTime();
-    const durationMs = Math.max(1, matchDurationMinutes) * 60 * 1000;
-    const offset = ts - anchorTs;
-    const slotIndex = Math.floor(offset / durationMs);
-    return anchorTs + slotIndex * durationMs;
-  }, [resolveDayWindow, matchDurationMinutes]);
+  /** Same row as the courts grid: the match's scheduled minute. */
+  const gridRowTs = useCallback((scheduledTime: string): number => {
+    return matchGridRowTimestamp(scheduledTime);
+  }, []);
 
   const handleDragStart = useCallback((e: React.DragEvent, matchId: string) => {
     e.dataTransfer.setData('text/plain', matchId);
@@ -323,18 +288,18 @@ export default function MatchScheduleView({
     if (!draggedMatch?.scheduled_time) return;
 
     const targetCourtTrim = targetCourt.trim();
-    const targetSlotTs = new Date(targetTime).getTime();
-    const draggedSlotTs = snapToGridSlot(new Date(draggedMatch.scheduled_time).getTime());
+    const targetSlotTs = matchGridRowTimestamp(targetTime);
+    const draggedSlotTs = gridRowTs(draggedMatch.scheduled_time);
     const prevCourt = (draggedMatch.court || '').trim();
     const sameSlot = draggedSlotTs === targetSlotTs;
     const samePosition = sameSlot && prevCourt === targetCourtTrim;
     if (samePosition) return;
 
-    // Parceiro de swap: mesmo slot da grelha + mesmo campo (não exige scheduled_time idêntico)
+    // Parceiro de swap: mesmo minuto da grelha + mesmo campo
     const existingMatch = localMatches.find(m => {
       if (m.id === matchId || !m.scheduled_time) return false;
       if ((m.court || '').trim() !== targetCourtTrim) return false;
-      return snapToGridSlot(new Date(m.scheduled_time).getTime()) === targetSlotTs;
+      return gridRowTs(m.scheduled_time) === targetSlotTs;
     });
 
     const prevTime = draggedMatch.scheduled_time;
@@ -389,7 +354,7 @@ export default function MatchScheduleView({
       }));
       alert('Erro ao mover o jogo. Tente novamente.');
     }
-  }, [localMatches, onScheduleUpdate, snapToGridSlot]);
+  }, [localMatches, onScheduleUpdate, gridRowTs]);
 
   const getCategoryColor = (categoryId: string): string => {
     const categoryColors: { [key: string]: string } = {};
@@ -1044,118 +1009,6 @@ export default function MatchScheduleView({
   const hasR2Semifinals = localMatches.some(m => m.round === 'crossed_r2_j1' || m.round === 'crossed_r2_j2');
   const isDirectCrossedSemifinals = !hasR2Semifinals;
 
-  // ---------------------------------------------------------------------
-  // Courts Grid Model: per day, distinct start times as rows, courts as cols.
-  // Each cell shows the match scheduled on (time, court) — or empty.
-  // ---------------------------------------------------------------------
-  const buildCourtsGridModel = (list: MatchWithTeams[]) => {
-    type Cell = MatchWithTeams[];
-    type Row = { time: string; timeLabel: string; byCourt: Record<string, Cell> };
-    type DayBlock = { dayKey: string; dayLabel: string; courts: string[]; rows: Row[] };
-
-    const byDay = new Map<string, MatchWithTeams[]>();
-    for (const m of list) {
-      if (!m.scheduled_time) continue;
-      const d = new Date(m.scheduled_time);
-      const dayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      if (!byDay.has(dayKey)) byDay.set(dayKey, []);
-      byDay.get(dayKey)!.push(m);
-    }
-
-    const sortedDayKeys = [...byDay.keys()].sort();
-    const result: DayBlock[] = [];
-    const durationMs = matchDurationMinutes * 60 * 1000;
-
-    for (const dayKey of sortedDayKeys) {
-      const dayMatches = byDay.get(dayKey)!;
-      const courtSet = new Set<string>();
-      dayMatches.forEach(m => {
-        if (m.court && m.court.trim()) courtSet.add(m.court.trim());
-      });
-      const courts = [...courtSet].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-
-      const [yy, mm, dd] = dayKey.split('-').map(Number);
-      const { start: windowStart, end: windowEnd } = resolveDayWindow(dayKey);
-      const [startH, startM] = windowStart.split(':').map(Number);
-      const [endH, endM] = windowEnd.split(':').map(Number);
-      const anchorTs = new Date(yy, mm - 1, dd, startH || 0, startM || 0, 0, 0).getTime();
-      const windowEndTs = new Date(yy, mm - 1, dd, endH || 0, endM || 0, 0, 0).getTime();
-
-      const snapToSlot = (matchTs: number): number => {
-        const offset = matchTs - anchorTs;
-        const slotIndex = Math.floor(offset / durationMs);
-        return anchorTs + slotIndex * durationMs;
-      };
-
-      const occupiedSlotsByCourt = new Map<string, Set<number>>();
-      const matchSlots = new Map<string, number>();
-      for (const m of dayMatches) {
-        const court = (m.court || '').trim();
-        if (!court) continue;
-        const mTs = new Date(m.scheduled_time!).getTime();
-        const slotTs = snapToSlot(mTs);
-        matchSlots.set(m.id, slotTs);
-        if (!occupiedSlotsByCourt.has(court)) occupiedSlotsByCourt.set(court, new Set());
-        occupiedSlotsByCourt.get(court)!.add(slotTs);
-      }
-
-      const allUsedSlots = new Set<number>();
-      for (const ts of matchSlots.values()) allUsedSlots.add(ts);
-
-      const sortedUsed = [...allUsedSlots].sort((a, b) => a - b);
-      // Visible/usable range: predicted window ± padding, union with any scheduled slots.
-      const paddedMin = snapToSlot(anchorTs - GRID_PAD_BEFORE_MS);
-      const paddedMax = snapToSlot(windowEndTs + GRID_PAD_AFTER_MS);
-      let minSlot = paddedMin;
-      let maxSlot = paddedMax;
-      if (sortedUsed.length > 0) {
-        minSlot = Math.min(minSlot, sortedUsed[0]);
-        maxSlot = Math.max(maxSlot, sortedUsed[sortedUsed.length - 1]);
-      }
-
-      const slotTimestamps: number[] = [];
-      for (let ts = minSlot; ts <= maxSlot; ts += durationMs) {
-        slotTimestamps.push(ts);
-      }
-      if (slotTimestamps.length === 0) slotTimestamps.push(minSlot);
-
-      const slotCells = new Map<number, Record<string, Cell>>();
-      for (const ts of slotTimestamps) {
-        const byCourt: Record<string, Cell> = {};
-        courts.forEach(c => { byCourt[c] = []; });
-        slotCells.set(ts, byCourt);
-      }
-
-      const sortedDayMatches = [...dayMatches].sort((a, b) => {
-        const ta = new Date(a.scheduled_time!).getTime();
-        const tb = new Date(b.scheduled_time!).getTime();
-        if (ta !== tb) return ta - tb;
-        return (a.match_number || 0) - (b.match_number || 0);
-      });
-
-      for (const m of sortedDayMatches) {
-        const court = (m.court || '').trim();
-        if (!court) continue;
-        const slotTs = matchSlots.get(m.id)!;
-        slotCells.get(slotTs)![court].push(m);
-      }
-
-      const rows: Row[] = slotTimestamps.map(ts => {
-        const d = new Date(ts);
-        const iso = d.toISOString();
-        const timeLabel = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-        return { time: iso, timeLabel, byCourt: slotCells.get(ts)! };
-      });
-
-      const [y, mo, da] = dayKey.split('-').map(Number);
-      const dayLabel = new Date(y, mo - 1, da).toLocaleDateString('pt-PT', {
-        weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric',
-      });
-      result.push({ dayKey, dayLabel, courts, rows });
-    }
-    return result;
-  };
-
   // Live conflict set: after drop uses localMatches; while dragging, project target slot.
   const matchesForConflictCheck = (() => {
     if (!dragMatchId || !dropTarget) return localMatches;
@@ -1163,8 +1016,8 @@ export default function MatchScheduleView({
     if (!draggedMatch?.scheduled_time) return localMatches;
 
     const targetCourtTrim = dropTarget.court.trim();
-    const targetSlotTs = new Date(dropTarget.time).getTime();
-    const draggedSlotTs = snapToGridSlot(new Date(draggedMatch.scheduled_time).getTime());
+    const targetSlotTs = matchGridRowTimestamp(dropTarget.time);
+    const draggedSlotTs = gridRowTs(draggedMatch.scheduled_time);
     const prevCourt = (draggedMatch.court || '').trim();
     const sameSlot = draggedSlotTs === targetSlotTs;
     const samePosition = sameSlot && prevCourt === targetCourtTrim;
@@ -1173,7 +1026,7 @@ export default function MatchScheduleView({
     const existingMatch = localMatches.find((m) => {
       if (m.id === dragMatchId || !m.scheduled_time) return false;
       if ((m.court || '').trim() !== targetCourtTrim) return false;
-      return snapToGridSlot(new Date(m.scheduled_time).getTime()) === targetSlotTs;
+      return gridRowTs(m.scheduled_time) === targetSlotTs;
     });
 
     const prevTime = draggedMatch.scheduled_time;
@@ -1274,7 +1127,12 @@ export default function MatchScheduleView({
   };
 
   const renderCourtsGrid = (list: MatchWithTeams[]) => {
-    const model = buildCourtsGridModel(list);
+    const model = buildCourtsGridModel(list, {
+      matchDurationMinutes,
+      dayStartTime,
+      dayEndTime,
+      dailySchedules,
+    });
     if (model.length === 0) {
       return (
         <div className="text-center py-12 text-gray-500">
