@@ -309,6 +309,52 @@ export default function MatchScheduleView({
     const samePosition = sameSlot && prevCourt === targetCourtTrim;
     if (samePosition) return;
 
+    // Puxar para baixo no mesmo campo: o jogo e todos os seguintes desse campo
+    // avançam o mesmo intervalo. A troca não se aplica neste caso.
+    const shiftLaterOnCourt = prevCourt === targetCourtTrim && targetSlotTs > draggedSlotTs;
+    if (shiftLaterOnCourt) {
+      const deltaMs = targetSlotTs - draggedSlotTs;
+      const shifted = localMatches.filter((m) => {
+        if (!m.scheduled_time) return false;
+        if ((m.court || '').trim() !== prevCourt) return false;
+        return gridRowTs(m.scheduled_time) >= draggedSlotTs;
+      });
+      const nextById = new Map(
+        shifted.map((m) => [
+          m.id,
+          new Date(new Date(m.scheduled_time as string).getTime() + deltaMs).toISOString(),
+        ]),
+      );
+      const previousById = new Map(shifted.map((m) => [m.id, m.scheduled_time as string]));
+
+      pendingDropRef.current = true;
+      setLocalMatches((prev) => prev.map((m) => {
+        const nextTime = nextById.get(m.id);
+        return nextTime ? { ...m, scheduled_time: nextTime } : m;
+      }));
+
+      try {
+        for (const match of shifted) {
+          const nextTime = nextById.get(match.id);
+          if (!nextTime) continue;
+          const { error } = await supabase.from('matches').update({
+            scheduled_time: nextTime,
+          }).eq('id', match.id);
+          if (error) throw error;
+        }
+        onScheduleUpdate?.();
+      } catch (err) {
+        console.error('Drag-drop shift failed:', err);
+        pendingDropRef.current = false;
+        setLocalMatches((prev) => prev.map((m) => {
+          const prevTimeForMatch = previousById.get(m.id);
+          return prevTimeForMatch ? { ...m, scheduled_time: prevTimeForMatch } : m;
+        }));
+        alert('Erro ao mover o jogo. Tente novamente.');
+      }
+      return;
+    }
+
     // Parceiro de swap: mesmo minuto da grelha + mesmo campo
     const existingMatch = localMatches.find(m => {
       if (m.id === matchId || !m.scheduled_time) return false;
