@@ -281,7 +281,7 @@ export default function MatchScheduleView({
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = 'move';
-    setDropTarget({ time, court });
+    setDropTarget((prev) => (prev?.time === time && prev?.court === court ? prev : { time, court }));
   }, []);
 
   const handleDragLeave = useCallback((e: React.DragEvent) => {
@@ -291,13 +291,9 @@ export default function MatchScheduleView({
     setDropTarget(null);
   }, []);
 
-  const handleDrop = useCallback(async (e: React.DragEvent, targetTime: string, targetCourt: string) => {
-    e.preventDefault();
-    e.stopPropagation();
+  const moveMatchTo = useCallback(async (matchId: string, targetTime: string, targetCourt: string) => {
     setDropTarget(null);
     setIsDragging(false);
-
-    const matchId = e.dataTransfer.getData('text/plain') || dragMatchIdRef.current;
     dragMatchIdRef.current = null;
     setDragMatchId(null);
     if (!matchId) return;
@@ -376,6 +372,54 @@ export default function MatchScheduleView({
     }
   }, [localMatches, onScheduleUpdate, gridRowTs, durationOfMatch]);
 
+  const handleDrop = useCallback(async (e: React.DragEvent, targetTime: string, targetCourt: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const matchId = e.dataTransfer.getData('text/plain') || dragMatchIdRef.current;
+    if (!matchId) return;
+    await moveMatchTo(matchId, targetTime, targetCourt);
+  }, [moveMatchTo]);
+
+  const pointerDragRef = useRef<{
+    matchId: string;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    active: boolean;
+    holdTimer: number | null;
+  } | null>(null);
+
+  const dropFromPoint = (clientX: number, clientY: number): { time: string; court: string } | null => {
+    const stack = document.elementsFromPoint(clientX, clientY);
+    const column = stack
+      .map((node) => (node instanceof Element ? node.closest('[data-court-column]') : null))
+      .find((node): node is HTMLElement => node instanceof HTMLElement);
+    if (!column) return null;
+    const court = column.dataset.courtColumn || '';
+    const dayStartTs = Number(column.dataset.dayStart);
+    const pxPerHour = Number(column.dataset.pxPerHour);
+    if (!court || !Number.isFinite(dayStartTs) || !Number.isFinite(pxPerHour)) return null;
+    const rect = column.getBoundingClientRect();
+    const time = new Date(timelineDropTimestamp(dayStartTs, clientY - rect.top, pxPerHour)).toISOString();
+    return { time, court };
+  };
+
+  const beginPointerDrag = (matchId: string) => {
+    const session = pointerDragRef.current;
+    if (!session || session.active) return;
+    session.active = true;
+    dragMatchIdRef.current = matchId;
+    setDragMatchId(matchId);
+    setIsDragging(true);
+    wasDraggedRef.current = true;
+  };
+
+  const endPointerDrag = () => {
+    const session = pointerDragRef.current;
+    if (session?.holdTimer != null) window.clearTimeout(session.holdTimer);
+    pointerDragRef.current = null;
+  };
+
   const getCategoryColor = (categoryId: string): string => {
     const categoryColors: { [key: string]: string } = {};
     const colors = [
@@ -409,6 +453,28 @@ export default function MatchScheduleView({
     const team1Total = (match.team1_score_set1 || 0) + (match.team1_score_set2 || 0) + (match.team1_score_set3 || 0);
     const team2Total = (match.team2_score_set1 || 0) + (match.team2_score_set2 || 0) + (match.team2_score_set3 || 0);
     return `${team1Total} - ${team2Total}`;
+  };
+
+  const matchHasResult = (match: MatchWithTeams): boolean => {
+    if (match.status === 'completed' || match.winner_id) return true;
+    const games = [
+      match.team1_score_set1, match.team2_score_set1,
+      match.team1_score_set2, match.team2_score_set2,
+      match.team1_score_set3, match.team2_score_set3,
+    ];
+    return games.some((value) => Number(value) > 0);
+  };
+
+  const gridScoreLabel = (match: MatchWithTeams): string | null => {
+    if (!matchHasResult(match)) return null;
+    const team1Total = (match.team1_score_set1 || 0) + (match.team1_score_set2 || 0) + (match.team1_score_set3 || 0);
+    const team2Total = (match.team2_score_set1 || 0) + (match.team2_score_set2 || 0) + (match.team2_score_set3 || 0);
+    return `${team1Total} - ${team2Total}`;
+  };
+
+  const teamPlayerLine = (team: TeamWithPlayers | null | undefined): string => {
+    const names = [team?.player1?.name, team?.player2?.name].filter(Boolean);
+    return names.join(' / ');
   };
 
   const sortMatches = (matchesToSort: MatchWithTeams[]): MatchWithTeams[] => {
@@ -1074,13 +1140,14 @@ export default function MatchScheduleView({
     isIndividualRoundRobin
   );
 
-  const renderMatchCell = (match: MatchWithTeams, compact = false) => {
+  const renderMatchCell = (match: MatchWithTeams, _compact = false) => {
     const categoryColor = match.category_id ? getCategoryColor(match.category_id) : '#6B7280';
-    const bgColor = match.category_id ? `${categoryColor}18` : '#f3f4f6';
+    const finishedWithResult = match.status === 'completed' && matchHasResult(match);
+    const bgColor = finishedWithResult ? '#e5e7eb' : (match.category_id ? `${categoryColor}18` : '#f3f4f6');
     const roundLabel = getRoundLabel(match);
     const groupLabel = getGroupLabel(match);
     const categoryLabel = getCategoryLabel(match);
-    const isCompleted = match.status === 'completed';
+    const scoreLabel = gridScoreLabel(match);
     const beingDragged = dragMatchId === match.id;
     const hasPlayerConflict = conflictingMatchIds.has(match.id);
 
@@ -1090,16 +1157,79 @@ export default function MatchScheduleView({
     const side2 = isIndividualRoundRobin
       ? `${getPlayerName((match as any).player3_individual_id)} / ${getPlayerName((match as any).player4_individual_id)}`
       : (match.team2?.name ?? 'TBD');
+    const players1 = isIndividualRoundRobin ? '' : teamPlayerLine(match.team1);
+    const players2 = isIndividualRoundRobin ? '' : teamPlayerLine(match.team2);
+    const nameClass = finishedWithResult ? 'text-gray-700' : 'text-gray-900';
+    const playerClass = finishedWithResult ? 'text-gray-600' : 'text-gray-700';
 
     return (
       <div
-        draggable
-        onDragStart={(e) => handleDragStart(e, match.id)}
-        onDragEnd={handleDragEnd}
-        onDragOver={(e) => {
-          // Permite dropar em cima desta card (bubbling para a célula)
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          const el = e.currentTarget;
+          const touch = e.pointerType !== 'mouse';
+          const holdTimer = touch
+            ? window.setTimeout(() => {
+                beginPointerDrag(match.id);
+                try { el.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+              }, 180)
+            : null;
+          pointerDragRef.current = {
+            matchId: match.id,
+            pointerId: e.pointerId,
+            startX: e.clientX,
+            startY: e.clientY,
+            active: false,
+            holdTimer,
+          };
+          if (!touch) {
+            try { el.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+          }
+        }}
+        onPointerMove={(e) => {
+          const session = pointerDragRef.current;
+          if (!session || session.pointerId !== e.pointerId) return;
+          const dist = Math.hypot(e.clientX - session.startX, e.clientY - session.startY);
+          if (!session.active) {
+            if (session.holdTimer != null) {
+              if (dist > 8) {
+                window.clearTimeout(session.holdTimer);
+                session.holdTimer = null;
+                pointerDragRef.current = null;
+              }
+              return;
+            }
+            if (dist < 6) return;
+            beginPointerDrag(session.matchId);
+          }
           e.preventDefault();
-          e.dataTransfer.dropEffect = 'move';
+          const target = dropFromPoint(e.clientX, e.clientY);
+          if (!target) return;
+          setDropTarget((prev) => (prev?.time === target.time && prev?.court === target.court ? prev : target));
+        }}
+        onPointerUp={(e) => {
+          const session = pointerDragRef.current;
+          if (!session || session.pointerId !== e.pointerId) return;
+          const wasActive = session.active;
+          const matchId = session.matchId;
+          endPointerDrag();
+          if (!wasActive) return;
+          e.preventDefault();
+          const target = dropFromPoint(e.clientX, e.clientY);
+          if (target) void moveMatchTo(matchId, target.time, target.court);
+          else {
+            setDropTarget(null);
+            setIsDragging(false);
+            setDragMatchId(null);
+            dragMatchIdRef.current = null;
+          }
+        }}
+        onPointerCancel={() => {
+          endPointerDrag();
+          setDropTarget(null);
+          setIsDragging(false);
+          setDragMatchId(null);
+          dragMatchIdRef.current = null;
         }}
         onClick={() => {
           if (wasDraggedRef.current) { wasDraggedRef.current = false; return; }
@@ -1109,43 +1239,49 @@ export default function MatchScheduleView({
         tabIndex={0}
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') onMatchClick(match.id); }}
         title={hasPlayerConflict ? 'Conflito: o mesmo jogador está em campos diferentes ao mesmo tempo' : undefined}
-        className={`h-full w-full ${compact ? 'p-1' : 'p-2'} rounded-md border-l-4 cursor-grab active:cursor-grabbing transition text-[11px] sm:text-xs leading-tight overflow-hidden ${beingDragged ? 'opacity-40 ring-2 ring-blue-500 scale-95' : ''} ${hasPlayerConflict ? 'ring-2 ring-red-600 border border-red-600 shadow-[0_0_0_1px_rgba(220,38,38,0.35)]' : 'hover:ring-2 hover:ring-blue-400'}`}
-        style={{ borderLeftColor: hasPlayerConflict ? '#dc2626' : categoryColor, backgroundColor: bgColor }}
+        className={`h-full w-full p-2 rounded-md border-l-4 cursor-grab active:cursor-grabbing transition text-xs sm:text-sm leading-snug overflow-hidden select-none ${beingDragged ? 'opacity-40 ring-2 ring-blue-500' : ''} ${hasPlayerConflict ? 'ring-2 ring-red-600 border border-red-600 shadow-[0_0_0_1px_rgba(220,38,38,0.35)]' : 'hover:ring-2 hover:ring-blue-400'}`}
+        style={{
+          borderLeftColor: hasPlayerConflict ? '#dc2626' : (finishedWithResult ? '#6b7280' : categoryColor),
+          backgroundColor: bgColor,
+          touchAction: 'manipulation',
+        }}
       >
-        <div className="flex items-center justify-between gap-1 mb-1">
-          <span className="font-bold text-gray-700">
+        <div className="flex items-start justify-between gap-1 mb-1">
+          <span className={`font-bold ${finishedWithResult ? 'text-gray-600' : 'text-gray-700'}`}>
             {match.scheduled_time ? formatGridTimeLabel(new Date(match.scheduled_time).getTime()) : ''} #{match.match_number}
             <span className="font-semibold text-gray-500"> · {durationOfMatch(match)} min</span>
           </span>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
+            {scoreLabel && (
+              <span className="px-1.5 py-0.5 rounded bg-gray-800 text-white text-sm sm:text-base font-black leading-none tracking-tight tabular-nums whitespace-nowrap">
+                {scoreLabel}
+              </span>
+            )}
             {roundLabel && (
               <span className="px-1 py-0.5 rounded bg-orange-100 text-orange-800 font-semibold text-[10px]">{roundLabel}</span>
             )}
-            {categoryLabel && (
+            {categoryLabel && !finishedWithResult && (
               <span className="px-1 py-0.5 rounded font-semibold text-[10px]" style={{ backgroundColor: `${categoryColor}30`, color: categoryColor }}>{categoryLabel}</span>
             )}
           </div>
         </div>
-        <p className="font-semibold text-gray-900 truncate" title={side1}>
+        <p className={`font-semibold ${nameClass}`} title={side1}>
           {side1}
           {!isIndividualRoundRobin && <OutdoorBadge id={match.team1_id} />}
         </p>
-        {!compact && <p className="text-center text-gray-400 text-[10px] my-0.5">vs</p>}
-        <p className="font-semibold text-gray-900 truncate" title={side2}>
+        {players1 && (
+          <p className={`text-[12px] sm:text-[13px] ${playerClass} break-words`} title={players1}>{players1}</p>
+        )}
+        <p className="text-center text-gray-400 text-[10px] my-0.5">vs</p>
+        <p className={`font-semibold ${nameClass}`} title={side2}>
           {side2}
           {!isIndividualRoundRobin && <OutdoorBadge id={match.team2_id} />}
         </p>
-        {(groupLabel || isCompleted) && (
-          <div className={`flex items-center gap-1.5 mt-1.5 ${isCompleted ? 'justify-between' : ''}`}>
-            {groupLabel && (
-              <span className="px-1 py-0.5 rounded bg-blue-100 text-blue-800 font-semibold text-[10px] shrink-0">{groupLabel}</span>
-            )}
-            {isCompleted && (
-              <span className="ml-auto px-1.5 py-0.5 rounded bg-green-100 text-green-900 text-base sm:text-lg font-black leading-none tracking-tight tabular-nums whitespace-nowrap">
-                {getMatchScore(match)}
-              </span>
-            )}
-          </div>
+        {players2 && (
+          <p className={`text-[12px] sm:text-[13px] ${playerClass} break-words`} title={players2}>{players2}</p>
+        )}
+        {groupLabel && (
+          <span className="inline-block mt-1 px-1 py-0.5 rounded bg-blue-100 text-blue-800 font-semibold text-[10px]">{groupLabel}</span>
         )}
       </div>
     );
@@ -1176,7 +1312,7 @@ export default function MatchScheduleView({
     return (
       <div className="space-y-8">
         {model.map(({ dayKey, dayLabel, courts, startTs, heightPx, pxPerHour, hours, blocksByCourt }) => {
-          const gridTemplate = `minmax(64px, 84px) repeat(${courts.length}, minmax(168px, 1fr))`;
+          const gridTemplate = `minmax(64px, 84px) repeat(${courts.length}, minmax(208px, 1fr))`;
           const spanHours = Math.round(heightPx / pxPerHour);
           return (
             <div key={dayKey} className="bg-white rounded-xl border border-gray-200 shadow-sm">
@@ -1187,7 +1323,7 @@ export default function MatchScheduleView({
               </div>
 
               <div className="overflow-x-auto">
-                <div style={{ minWidth: `calc(84px + ${courts.length} * 168px)` }}>
+                <div style={{ minWidth: `calc(84px + ${courts.length} * 208px)` }}>
                   <div
                     className="grid bg-gray-100 sticky top-0 z-10 border-b border-gray-200 text-xs font-semibold text-gray-700"
                     style={{ gridTemplateColumns: gridTemplate }}
@@ -1220,6 +1356,9 @@ export default function MatchScheduleView({
                       return (
                         <div
                           key={c}
+                          data-court-column={c}
+                          data-day-start={startTs}
+                          data-px-per-hour={pxPerHour}
                           className={`relative border-l border-gray-100 ${isOver ? 'bg-blue-50' : 'bg-white'}`}
                           style={{ height: heightPx }}
                           onDragOver={(e) => handleDragOver(e, dropTimeFromEvent(e, startTs, pxPerHour), c)}
@@ -1233,13 +1372,23 @@ export default function MatchScheduleView({
                               style={{ top: hour.topPx }}
                             />
                           ))}
+                          {isOver && dropTarget?.time && (
+                            <div
+                              className="absolute left-0 right-0 z-[3] pointer-events-none border-t-2 border-blue-600"
+                              style={{ top: ((matchGridRowTimestamp(dropTarget.time) - startTs) / 3_600_000) * pxPerHour }}
+                            >
+                              <span className="absolute left-1 -top-3 px-1 rounded bg-blue-600 text-white text-[10px] font-bold">
+                                {formatGridTimeLabel(matchGridRowTimestamp(dropTarget.time))}
+                              </span>
+                            </div>
+                          )}
                           {blocksByCourt[c].map((block) => (
                             <div
                               key={block.match.id}
                               className="absolute left-1 right-1 z-[1]"
-                              style={{ top: block.topPx, height: Math.max(28, block.heightPx - 2) }}
+                              style={{ top: block.topPx, height: Math.max(36, block.heightPx - 2) }}
                             >
-                              {renderMatchCell(block.match, block.heightPx < 72)}
+                              {renderMatchCell(block.match, false)}
                             </div>
                           ))}
                         </div>

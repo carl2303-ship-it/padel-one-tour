@@ -3,7 +3,7 @@ export const GRID_PAD_BEFORE_MS = 2 * 60 * 60 * 1000;
 export const GRID_PAD_AFTER_MS = 3 * 60 * 60 * 1000;
 
 /** Fixed vertical scale: same pixels per hour for every day and every match length. */
-export const GRID_PX_PER_HOUR = 240;
+export const GRID_PX_PER_HOUR = 420;
 
 /** Visible span of the courts grid when the day window is shorter. */
 export const GRID_MIN_SPAN_HOURS = 12;
