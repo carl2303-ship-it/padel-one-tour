@@ -153,5 +153,7 @@ async function reverseRatingForSourceClient(sourceId: string): Promise<number> {
     await supabase.from('player_level_history').delete().eq('id', row.id)
     count++
   }
+  // Liberta a chave jogo+jogador para o reprocessar poder aplicar outra vez.
+  await supabase.from('player_rating_applications').delete().eq('source_id', sourceId)
   return count
 }

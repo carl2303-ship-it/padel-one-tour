@@ -4,6 +4,9 @@
  * 
  * Escala: 0.5 (iniciante) a 7.0 (profissional)
  * Fiabilidade: 0% (0 jogos) a 100% (75+ jogos rated)
+ *
+ * Torneios: piso de K = 0.12 (igual à Ajuda da Player e ao motor da Player).
+ * Jogos abertos não passam por este ficheiro.
  * 
  * v3 Fixes:
  * - K-Factor SIGNIFICATIVAMENTE aumentado para jogadores novos (0.5 vs 0.12)
@@ -93,7 +96,20 @@ export interface TournamentRatingReport {
  * Escala 0.5-7.0 (range = 6.5). ELO clássico usa range ~2000.
  * K-Factor proporcional: K_classic=40 → K_padel = 40*(6.5/2000) ≈ 0.13 para veteranos.
  * Para novos jogadores: K muito mais alto para convergência rápida.
+ * Em torneio o K mínimo é 0.12, para veteranos não estagnarem.
  */
+export const K_TOURNAMENT_FLOOR = 0.12
+
+export function getTournamentKFactor(matches: number): number {
+  let base = 0.06
+  if (matches < 5) base = 0.50
+  else if (matches < 10) base = 0.35
+  else if (matches < 20) base = 0.25
+  else if (matches < 40) base = 0.15
+  else if (matches < 60) base = 0.10
+  return Math.max(base, K_TOURNAMENT_FLOOR)
+}
+
 export function calculateNewRatings(
   team1: { p1: PlayerRating; p2: PlayerRating },
   team2: { p3: PlayerRating; p4: PlayerRating },
@@ -157,20 +173,9 @@ export function calculateNewRatings(
   }
 
 
-  // 6. K-Factor baseado em jogos RATED
-  // Muito mais alto para jogadores novos — convergência rápida do nível
-  const getKFactor = (matches: number): number => {
-    if (matches < 5) return 0.50    // Muito novo — convergência rápida
-    if (matches < 10) return 0.35   // Ainda novo
-    if (matches < 20) return 0.25   // A construir histórico
-    if (matches < 40) return 0.15   // Estabelecido
-    if (matches < 60) return 0.10   // Experiente
-    return 0.06                      // Veterano
-  }
-
-  // 7. Cálculo do Delta
+  // 6–7. K-Factor de torneio (piso 0.12) e delta
   const calculateDelta = (player: PlayerRating, actual: number, expected: number, intens: number): number => {
-    const K = getKFactor(player.matches)
+    const K = getTournamentKFactor(player.matches)
     const change = K * (actual - expected) * intens
     return parseFloat(change.toFixed(4))
   }
@@ -541,12 +546,7 @@ export async function processMatchRating(matchId: string, cache?: PlayerCache): 
 
 // Helper for logging
 function getKFactorForLog(matches: number): number {
-  if (matches < 5) return 0.50
-  if (matches < 10) return 0.35
-  if (matches < 20) return 0.25
-  if (matches < 40) return 0.15
-  if (matches < 60) return 0.10
-  return 0.06
+  return getTournamentKFactor(matches)
 }
 
 function matchHasPlayableScore(match: {
