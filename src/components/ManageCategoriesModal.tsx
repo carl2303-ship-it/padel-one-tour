@@ -27,6 +27,7 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
     court_names: [] as string[],
     category_schedule: [] as CategoryScheduleEntry[],
     match_duration_minutes: null as number | null,
+    knockout_match_duration_minutes: null as number | null,
     has_third_place_match: true,
     accepted_levels: [] as string[],
     min_level: null as number | null,
@@ -182,6 +183,7 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
         court_names: newCategory.court_names.length > 0 ? newCategory.court_names : null,
         category_schedule: newCategory.category_schedule.length > 0 ? newCategory.category_schedule : null,
         match_duration_minutes: newCategory.match_duration_minutes || null,
+        knockout_match_duration_minutes: newCategory.knockout_match_duration_minutes || null,
         has_third_place_match: newCategory.has_third_place_match,
         accepted_levels: newCategory.accepted_levels.length > 0 ? newCategory.accepted_levels : null,
         min_level: newCategory.min_level,
@@ -205,6 +207,7 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
         court_names: [],
         category_schedule: [],
         match_duration_minutes: null,
+        knockout_match_duration_minutes: null,
         has_third_place_match: true,
         accepted_levels: [],
         min_level: null,
@@ -291,6 +294,7 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
         court_names: editingCategory.court_names && editingCategory.court_names.length > 0 ? editingCategory.court_names : null,
         category_schedule: editingCategory.category_schedule && editingCategory.category_schedule.length > 0 ? editingCategory.category_schedule : null,
         match_duration_minutes: editingCategory.match_duration_minutes || null,
+        knockout_match_duration_minutes: editingCategory.knockout_match_duration_minutes || null,
         has_third_place_match: (editingCategory as any).has_third_place_match ?? true,
         accepted_levels: editingCategory.accepted_levels && editingCategory.accepted_levels.length > 0 ? editingCategory.accepted_levels : null,
         min_level: editingCategory.min_level ?? null,
@@ -637,6 +641,22 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
                     onChange={(e) => setNewCategory({ ...newCategory, match_duration_minutes: e.target.value ? parseInt(e.target.value) : null })}
                     placeholder="Ex: 30, 60, 90"
                     className="w-32 px-3 py-1.5 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 mb-1">
+                    {t.tournament.knockoutMatchDuration} (min) — {t.tournament.knockoutMatchDurationHelper}
+                  </label>
+                  <input
+                    type="number"
+                    min="10"
+                    max="180"
+                    step="5"
+                    value={newCategory.knockout_match_duration_minutes || ''}
+                    onChange={(e) => setNewCategory({ ...newCategory, knockout_match_duration_minutes: e.target.value ? parseInt(e.target.value) : null })}
+                    placeholder={t.tournament.knockoutMatchDurationSame}
+                    className="w-full max-w-xs px-3 py-1.5 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                   />
                 </div>
 
@@ -1000,6 +1020,23 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
                               />
                             </div>
 
+                            <div>
+                              <label className="block text-xs font-medium text-gray-600 mb-1">
+                                {t.tournament.knockoutMatchDuration} (min)
+                              </label>
+                              <p className="text-xs text-gray-500 mb-1">{t.tournament.knockoutMatchDurationHelper}</p>
+                              <input
+                                type="number"
+                                min="10"
+                                max="180"
+                                step="5"
+                                value={editingCategory.knockout_match_duration_minutes || ''}
+                                onChange={(e) => setEditingCategory({ ...editingCategory, knockout_match_duration_minutes: e.target.value ? parseInt(e.target.value) : null })}
+                                placeholder={t.tournament.knockoutMatchDurationSame}
+                                className="w-full max-w-xs px-3 py-1.5 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                              />
+                            </div>
+
                             {(editingCategory.category_schedule || []).map((entry, idx) => (
                               <div key={idx} className="flex items-center gap-2 bg-white p-2 rounded border border-gray-200">
                                 <div className="flex-1">
@@ -1108,6 +1145,9 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
                             )}
                             {category.match_duration_minutes && (
                               <> • {category.match_duration_minutes}min</>
+                            )}
+                            {category.knockout_match_duration_minutes && (
+                              <> • KO {category.knockout_match_duration_minutes}min</>
                             )}
                             {category.accepted_levels && category.accepted_levels.length > 0 && (
                               <> • Níveis: {category.accepted_levels.join(', ')}</>

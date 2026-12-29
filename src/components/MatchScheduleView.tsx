@@ -1,12 +1,15 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { Match, Team, Player, IndividualPlayer, TournamentCategory, supabase } from '../lib/supabase';
+import { Match, Team, Player, IndividualPlayer, Tournament, TournamentCategory, supabase } from '../lib/supabase';
 import { ArrowUpDown, Printer, Calendar, Users, Clock, Edit2, LayoutGrid, Sun } from 'lucide-react';
 import { useI18n } from '../lib/i18nContext';
 import {
-  buildCourtsGridModel,
+  buildCourtsTimelineModel,
   matchGridRowTimestamp,
+  timelineDropTimestamp,
+  formatGridTimeLabel,
   type DayScheduleWindow,
 } from '../lib/courtsGridModel';
+import { resolveMatchDurationMinutes, type DurationSource } from '../lib/matchDuration';
 import EditMatchScheduleModal from './EditMatchScheduleModal';
 
 type TeamWithPlayers = Team & {
@@ -63,10 +66,9 @@ function getMatchOccupantIds(match: MatchWithTeams, isIndividual: boolean): stri
  */
 function computePlayerConflictMatchIds(
   list: MatchWithTeams[],
-  durationMinutes: number,
+  durationOf: (match: MatchWithTeams) => number,
   isIndividual: boolean
 ): Set<string> {
-  const durationMs = Math.max(1, durationMinutes) * 60 * 1000;
   type Entry = {
     id: string;
     court: string;
@@ -84,6 +86,7 @@ function computePlayerConflictMatchIds(
     if (occupants.length === 0) continue;
     const start = new Date(m.scheduled_time).getTime();
     if (Number.isNaN(start)) continue;
+    const durationMs = Math.max(1, durationOf(m)) * 60 * 1000;
     entries.push({
       id: m.id,
       court,
@@ -122,6 +125,8 @@ type MatchScheduleViewProps = {
   controlledSortBy?: SortOption;
   onSortByChange?: (sortBy: SortOption) => void;
   matchDurationMinutes?: number;
+  knockoutMatchDurationMinutes?: number | null;
+  tournamentDurations?: DurationSource | Tournament | null;
   dayStartTime?: string;
   /** Predicted end of the day window (tournament/daily schedule). */
   dayEndTime?: string;
@@ -146,6 +151,8 @@ export default function MatchScheduleView({
   controlledSortBy,
   onSortByChange,
   matchDurationMinutes = 30,
+  knockoutMatchDurationMinutes = null,
+  tournamentDurations = null,
   dayStartTime = '09:00',
   dayEndTime = '21:00',
   dailySchedules = [],
@@ -171,6 +178,17 @@ export default function MatchScheduleView({
     }
     setLocalMatches(matches);
   }, [matches]);
+
+  const durationOfMatch = useCallback((match: MatchWithTeams): number => {
+    const category = match.category_id
+      ? categories.find((c) => c.id === match.category_id)
+      : undefined;
+    const tournament: DurationSource = tournamentDurations || {
+      match_duration_minutes: matchDurationMinutes,
+      knockout_match_duration_minutes: knockoutMatchDurationMinutes,
+    };
+    return resolveMatchDurationMinutes(match.round, tournament, category, matchDurationMinutes);
+  }, [categories, tournamentDurations, matchDurationMinutes, knockoutMatchDurationMinutes]);
 
   const outdoorKeySet = new Set(
     (outdoorCourtKeys || []).map((k) => k.trim()).filter(Boolean)
@@ -299,13 +317,15 @@ export default function MatchScheduleView({
     const existingMatch = localMatches.find(m => {
       if (m.id === matchId || !m.scheduled_time) return false;
       if ((m.court || '').trim() !== targetCourtTrim) return false;
-      return gridRowTs(m.scheduled_time) === targetSlotTs;
+      const start = gridRowTs(m.scheduled_time);
+      const end = start + durationOfMatch(m) * 60000;
+      return targetSlotTs >= start && targetSlotTs < end;
     });
 
     const prevTime = draggedMatch.scheduled_time;
     // No mesmo horário, só troca o campo (mantém scheduled_time original).
     // Noutro horário, troca tempo+campo (usa o timestamp do slot da grelha).
-    const draggedNewTime = sameSlot ? prevTime : targetTime;
+    const draggedNewTime = sameSlot ? prevTime : (existingMatch?.scheduled_time || targetTime);
     const existingNewTime = sameSlot
       ? existingMatch?.scheduled_time || prevTime
       : prevTime;
@@ -354,7 +374,7 @@ export default function MatchScheduleView({
       }));
       alert('Erro ao mover o jogo. Tente novamente.');
     }
-  }, [localMatches, onScheduleUpdate, gridRowTs]);
+  }, [localMatches, onScheduleUpdate, gridRowTs, durationOfMatch]);
 
   const getCategoryColor = (categoryId: string): string => {
     const categoryColors: { [key: string]: string } = {};
@@ -1026,7 +1046,9 @@ export default function MatchScheduleView({
     const existingMatch = localMatches.find((m) => {
       if (m.id === dragMatchId || !m.scheduled_time) return false;
       if ((m.court || '').trim() !== targetCourtTrim) return false;
-      return gridRowTs(m.scheduled_time) === targetSlotTs;
+      const start = gridRowTs(m.scheduled_time);
+      const end = start + durationOfMatch(m) * 60000;
+      return targetSlotTs >= start && targetSlotTs < end;
     });
 
     const prevTime = draggedMatch.scheduled_time;
@@ -1048,11 +1070,11 @@ export default function MatchScheduleView({
 
   const conflictingMatchIds = computePlayerConflictMatchIds(
     matchesForConflictCheck,
-    matchDurationMinutes,
+    durationOfMatch,
     isIndividualRoundRobin
   );
 
-  const renderMatchCell = (match: MatchWithTeams) => {
+  const renderMatchCell = (match: MatchWithTeams, compact = false) => {
     const categoryColor = match.category_id ? getCategoryColor(match.category_id) : '#6B7280';
     const bgColor = match.category_id ? `${categoryColor}18` : '#f3f4f6';
     const roundLabel = getRoundLabel(match);
@@ -1087,11 +1109,14 @@ export default function MatchScheduleView({
         tabIndex={0}
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') onMatchClick(match.id); }}
         title={hasPlayerConflict ? 'Conflito: o mesmo jogador está em campos diferentes ao mesmo tempo' : undefined}
-        className={`h-full w-full p-2 rounded-md border-l-4 cursor-grab active:cursor-grabbing transition text-[11px] leading-tight ${beingDragged ? 'opacity-40 ring-2 ring-blue-500 scale-95' : ''} ${hasPlayerConflict ? 'ring-2 ring-red-600 border border-red-600 shadow-[0_0_0_1px_rgba(220,38,38,0.35)]' : 'hover:ring-2 hover:ring-blue-400'}`}
+        className={`h-full w-full ${compact ? 'p-1' : 'p-2'} rounded-md border-l-4 cursor-grab active:cursor-grabbing transition text-[11px] sm:text-xs leading-tight overflow-hidden ${beingDragged ? 'opacity-40 ring-2 ring-blue-500 scale-95' : ''} ${hasPlayerConflict ? 'ring-2 ring-red-600 border border-red-600 shadow-[0_0_0_1px_rgba(220,38,38,0.35)]' : 'hover:ring-2 hover:ring-blue-400'}`}
         style={{ borderLeftColor: hasPlayerConflict ? '#dc2626' : categoryColor, backgroundColor: bgColor }}
       >
         <div className="flex items-center justify-between gap-1 mb-1">
-          <span className="font-bold text-gray-700">#{match.match_number}</span>
+          <span className="font-bold text-gray-700">
+            {match.scheduled_time ? formatGridTimeLabel(new Date(match.scheduled_time).getTime()) : ''} #{match.match_number}
+            <span className="font-semibold text-gray-500"> · {durationOfMatch(match)} min</span>
+          </span>
           <div className="flex items-center gap-1">
             {roundLabel && (
               <span className="px-1 py-0.5 rounded bg-orange-100 text-orange-800 font-semibold text-[10px]">{roundLabel}</span>
@@ -1105,7 +1130,7 @@ export default function MatchScheduleView({
           {side1}
           {!isIndividualRoundRobin && <OutdoorBadge id={match.team1_id} />}
         </p>
-        <p className="text-center text-gray-400 text-[10px] my-0.5">vs</p>
+        {!compact && <p className="text-center text-gray-400 text-[10px] my-0.5">vs</p>}
         <p className="font-semibold text-gray-900 truncate" title={side2}>
           {side2}
           {!isIndividualRoundRobin && <OutdoorBadge id={match.team2_id} />}
@@ -1127,11 +1152,11 @@ export default function MatchScheduleView({
   };
 
   const renderCourtsGrid = (list: MatchWithTeams[]) => {
-    const model = buildCourtsGridModel(list, {
-      matchDurationMinutes,
+    const model = buildCourtsTimelineModel(list, {
       dayStartTime,
       dayEndTime,
       dailySchedules,
+      durationOf: durationOfMatch,
     });
     if (model.length === 0) {
       return (
@@ -1142,25 +1167,32 @@ export default function MatchScheduleView({
       );
     }
 
+    const dropTimeFromEvent = (e: React.DragEvent, dayStartTs: number, pxPerHour: number) => {
+      const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      const offsetY = e.clientY - rect.top;
+      return new Date(timelineDropTimestamp(dayStartTs, offsetY, pxPerHour)).toISOString();
+    };
+
     return (
       <div className="space-y-8">
-        {model.map(({ dayKey, dayLabel, courts, rows }) => {
-          const gridTemplate = `minmax(70px, 90px) repeat(${courts.length}, minmax(180px, 1fr))`;
+        {model.map(({ dayKey, dayLabel, courts, startTs, heightPx, pxPerHour, hours, blocksByCourt }) => {
+          const gridTemplate = `minmax(64px, 84px) repeat(${courts.length}, minmax(168px, 1fr))`;
+          const spanHours = Math.round(heightPx / pxPerHour);
           return (
             <div key={dayKey} className="bg-white rounded-xl border border-gray-200 shadow-sm">
-              <div className="px-4 py-3 border-b border-gray-200 bg-gray-50 rounded-t-xl flex items-center gap-2">
+              <div className="px-3 sm:px-4 py-3 border-b border-gray-200 bg-gray-50 rounded-t-xl flex flex-wrap items-center gap-2">
                 <Calendar className="w-5 h-5 text-blue-600" />
                 <h4 className="text-base font-semibold text-gray-900 capitalize">{dayLabel}</h4>
-                <span className="text-sm text-gray-500 ml-2">({courts.length} campos · {rows.length} horários)</span>
+                <span className="text-sm text-gray-500">({courts.length} campos · {spanHours} h · escala fixa)</span>
               </div>
 
               <div className="overflow-x-auto">
-                <div style={{ minWidth: `calc(90px + ${courts.length} * 180px)` }}>
+                <div style={{ minWidth: `calc(84px + ${courts.length} * 168px)` }}>
                   <div
                     className="grid bg-gray-100 sticky top-0 z-10 border-b border-gray-200 text-xs font-semibold text-gray-700"
                     style={{ gridTemplateColumns: gridTemplate }}
                   >
-                    <div className="px-2 py-2 flex items-center justify-center">
+                    <div className="px-2 py-2 flex items-center justify-center sticky left-0 z-20 bg-gray-100">
                       <Clock className="w-4 h-4 mr-1 text-gray-500" />
                       Hora
                     </div>
@@ -1171,44 +1203,49 @@ export default function MatchScheduleView({
                     ))}
                   </div>
 
-                  {rows.map((row, idx) => (
-                    <div
-                      key={row.time}
-                      className={`grid border-b border-gray-100 ${idx % 2 === 0 ? 'bg-white' : 'bg-gray-50/60'}`}
-                      style={{ gridTemplateColumns: gridTemplate }}
-                    >
-                      <div className="px-2 py-2 text-sm font-bold text-gray-800 flex items-center justify-center">
-                        {row.timeLabel}
-                      </div>
-                      {courts.map(c => {
-                        const isOver = dropTarget?.time === row.time && dropTarget?.court === c;
-                        const cellMatches = row.byCourt[c];
-                        return (
-                          <div
-                            key={c}
-                            className={`border-l border-gray-100 p-1 min-h-[72px] transition-colors ${isOver ? 'bg-blue-100 ring-2 ring-inset ring-blue-400' : ''} ${isDragging && !isOver ? 'bg-opacity-60' : ''}`}
-                            onDragOver={(e) => handleDragOver(e, row.time, c)}
-                            onDragLeave={handleDragLeave}
-                            onDrop={(e) => handleDrop(e, row.time, c)}
-                          >
-                            {cellMatches.length > 0 ? (
-                              <div className="space-y-1 pointer-events-none">
-                                {cellMatches.map(m => (
-                                  <div key={m.id} className="pointer-events-auto">
-                                    {renderMatchCell(m)}
-                                  </div>
-                                ))}
-                              </div>
-                            ) : (
-                              <div className={`h-full w-full rounded-md border border-dashed pointer-events-none ${isOver ? 'border-blue-400 bg-blue-50 text-blue-500' : 'border-gray-200 text-gray-300'} text-[10px] flex items-center justify-center transition-colors`}>
-                                {isOver ? '↓ Largar aqui' : 'livre'}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
+                  <div className="grid" style={{ gridTemplateColumns: gridTemplate }}>
+                    <div className="relative bg-white sticky left-0 z-[2]" style={{ height: heightPx }}>
+                      {hours.map((hour) => (
+                        <div
+                          key={hour.ts}
+                          className="absolute left-0 right-0 px-1 text-[11px] sm:text-sm font-bold text-gray-800"
+                          style={{ top: hour.topPx }}
+                        >
+                          {hour.label}
+                        </div>
+                      ))}
                     </div>
-                  ))}
+                    {courts.map((c) => {
+                      const isOver = dropTarget?.court === c;
+                      return (
+                        <div
+                          key={c}
+                          className={`relative border-l border-gray-100 ${isOver ? 'bg-blue-50' : 'bg-white'}`}
+                          style={{ height: heightPx }}
+                          onDragOver={(e) => handleDragOver(e, dropTimeFromEvent(e, startTs, pxPerHour), c)}
+                          onDragLeave={handleDragLeave}
+                          onDrop={(e) => handleDrop(e, dropTimeFromEvent(e, startTs, pxPerHour), c)}
+                        >
+                          {hours.map((hour) => (
+                            <div
+                              key={hour.ts}
+                              className="absolute left-0 right-0 border-t border-gray-200 pointer-events-none"
+                              style={{ top: hour.topPx }}
+                            />
+                          ))}
+                          {blocksByCourt[c].map((block) => (
+                            <div
+                              key={block.match.id}
+                              className="absolute left-1 right-1 z-[1]"
+                              style={{ top: block.topPx, height: Math.max(28, block.heightPx - 2) }}
+                            >
+                              {renderMatchCell(block.match, block.heightPx < 72)}
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             </div>

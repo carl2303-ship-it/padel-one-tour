@@ -28,6 +28,8 @@ export type Tournament = {
   swiss_rounds?: number | null;
   category?: string;
   match_duration_minutes?: number;
+  /** Optional knockout duration (QF/SF/F). NULL = same as match_duration_minutes. */
+  knockout_match_duration_minutes?: number | null;
   image_url?: string;
   user_id?: string;
   teams_per_group?: number;
@@ -109,6 +111,7 @@ export type TournamentCategory = {
   court_names?: string[] | null;
   category_schedule?: CategoryScheduleEntry[] | null; // Schedule per category (day/time)
   match_duration_minutes?: number | null; // Per-category match duration (overrides tournament default)
+  knockout_match_duration_minutes?: number | null; // Per-category knockout duration (QF/SF/F)
   has_third_place_match?: boolean; // false = sem pequena final (3º/4º)
   accepted_levels?: string[] | null;
   min_level?: number | null;

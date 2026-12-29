@@ -1,6 +1,7 @@
 import { Team, ScheduledMatch, DailySchedule } from './scheduler';
 import { generateAmericanSchedule } from './americanScheduler';
 import { CategoryScheduleEntry } from './supabase';
+import { isKnockoutRound } from './matchDuration';
 
 interface CategoryScheduleRequest {
   categoryId: string;
@@ -14,6 +15,7 @@ interface CategoryScheduleRequest {
   courtNames?: string[];
   categorySchedule?: CategoryScheduleEntry[] | null;
   matchDurationMinutes?: number | null;
+  knockoutMatchDurationMinutes?: number | null;
   hasThirdPlace?: boolean;
 }
 
@@ -159,7 +161,8 @@ export function scheduleMultipleCategories(
   matchDurationMinutes: number = 90,
   existingMatches: ScheduledMatch[] = [],
   dailySchedules: DailySchedule[] = [],
-  allCourtNames: string[] = []
+  allCourtNames: string[] = [],
+  knockoutMatchDurationMinutes: number | null = null
 ): Map<string, ScheduledMatch[]> {
   const day1Info = calculateSlotsForDay(startDate, dailySchedules, dailyStartTime, dailyEndTime, matchDurationMinutes);
   
@@ -173,11 +176,17 @@ export function scheduleMultipleCategories(
   const categoryTimeSlotsMap = new Map<string, TimeSlot[]>();
   // Per-category match duration
   const categoryDurationMap = new Map<string, number>();
+  const categoryKnockoutDurationMap = new Map<string, number>();
   
   categories.forEach(cat => {
     // Match duration: per-category overrides global
     const catDuration = cat.matchDurationMinutes || matchDurationMinutes;
     categoryDurationMap.set(cat.categoryId, catDuration);
+    const catKnockoutDuration =
+      cat.knockoutMatchDurationMinutes ||
+      knockoutMatchDurationMinutes ||
+      catDuration;
+    categoryKnockoutDurationMap.set(cat.categoryId, catKnockoutDuration);
     
     if (cat.courtNames && cat.courtNames.length > 0) {
       // Category has specific courts assigned
@@ -325,7 +334,12 @@ export function scheduleMultipleCategories(
   existingMatches.forEach(match => {
     const time = match.scheduled_time;
     const court = match.court;
-    markCourtBusy(court, time, matchDurationMinutes);
+    const existingCat = (match as ScheduledMatch & { category_id?: string | null }).category_id;
+    const existingIsKo = isKnockoutRound(match.round);
+    const existingDuration = existingIsKo
+      ? (existingCat ? categoryKnockoutDurationMap.get(existingCat) : null) || knockoutMatchDurationMinutes || matchDurationMinutes
+      : (existingCat ? categoryDurationMap.get(existingCat) : null) || matchDurationMinutes;
+    markCourtBusy(court, time, existingDuration);
 
     const playerIds = getMatchPlayerIds(match);
     playerIds.forEach(playerId => {
@@ -348,11 +362,13 @@ export function scheduleMultipleCategories(
       : (category.rounds || 7);
 
     const matches = generateCategoryMatches(category.teams, category.format, numberOfCourts, matchDurationMinutes, 0, category.isAmerican || false, calculatedRounds, startDate);
+    const groupDuration = categoryDurationMap.get(category.categoryId) || matchDurationMinutes;
+    const koDurationForCat = categoryKnockoutDurationMap.get(category.categoryId) || groupDuration;
     matches.forEach(match => {
       allMatches.push({
         ...match,
         categoryId: category.categoryId,
-        duration: (match as any).duration || matchDurationMinutes
+        duration: isKnockoutRound(match.round) ? koDurationForCat : groupDuration
       });
     });
 
@@ -371,7 +387,7 @@ export function scheduleMultipleCategories(
         allMatches.push({
           ...match,
           categoryId: category.categoryId,
-          duration: matchDurationMinutes
+          duration: categoryKnockoutDurationMap.get(category.categoryId) || matchDurationMinutes
         });
       });
     }
@@ -760,11 +776,12 @@ export function scheduleMultipleCategories(
   // Ensures knockouts come AFTER the last group match AND after any previously placed knockout of the same cat.
   const earliestKOTimestamp = (categoryId: string): number => {
     const catDuration = categoryDurationMap.get(categoryId) || matchDurationMinutes;
+    const koDuration = categoryKnockoutDurationMap.get(categoryId) || catDuration;
     const lastGroupTime = categoryMaxGroupTime.get(categoryId);
     const lastKOTime = categoryLastKOTime.get(categoryId);
     let ts = 0;
     if (lastGroupTime) ts = Math.max(ts, new Date(lastGroupTime).getTime() + catDuration * 60 * 1000);
-    if (lastKOTime) ts = Math.max(ts, new Date(lastKOTime).getTime() + catDuration * 60 * 1000);
+    if (lastKOTime) ts = Math.max(ts, new Date(lastKOTime).getTime() + koDuration * 60 * 1000);
     return ts;
   };
 
@@ -781,146 +798,87 @@ export function scheduleMultipleCategories(
     const roundMaxTimePerCat = new Map<string, string>();
 
     if (hasCategorySchedules) {
-      // ---- MODE A: per-category knockout scheduling ----
+      // ---- MODE A: knockout uses its own duration and must finish inside the day window ----
+      const localMs = (dateStr: string, time: string): number => {
+        const [y, mo, d] = dateStr.split('-').map(Number);
+        const [hh, mm] = time.split(':').map(Number);
+        return new Date(y, (mo || 1) - 1, d || 1, hh || 0, mm || 0, 0, 0).getTime();
+      };
+      const dayBounds = (dateStr: string): { start: number; end: number } => {
+        const schedule = getDaySchedule(dateStr, dailySchedules, dailyStartTime, dailyEndTime);
+        const start = localMs(dateStr, schedule.start_time || dailyStartTime);
+        let end = localMs(dateStr, schedule.end_time || dailyEndTime);
+        if (end <= start) end += 24 * 60 * 60 * 1000;
+        return { start, end };
+      };
+      const dateKey = (ts: number): string => {
+        const d = new Date(ts);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      };
+
       for (const koMatch of roundMatches) {
         const matchId = `${koMatch.categoryId}_${koMatch.match_number}`;
         if (scheduledMatchIds.has(matchId)) continue;
 
-        const catSlots = categoryTimeSlotsMap.get(koMatch.categoryId);
         const categoryInfo = categoryCourtMap.get(koMatch.categoryId);
         const catCourts = categoryInfo ? categoryInfo.courtNumbers : Array.from({ length: numberOfCourts }, (_, i) => i + 1);
         const earliestTs = earliestKOTimestamp(koMatch.categoryId);
         const koPlayerIds = getMatchPlayerIds(koMatch).filter(Boolean);
-        const koDuration = categoryDurationMap.get(koMatch.categoryId) || koMatch.duration || matchDurationMinutes;
+        const koDuration = koMatch.duration || categoryKnockoutDurationMap.get(koMatch.categoryId) || categoryDurationMap.get(koMatch.categoryId) || matchDurationMinutes;
+        const durationMs = koDuration * 60000;
 
-        let scheduled = false;
-
-        if (catSlots && catSlots.length > 0) {
-          for (let slotIdx = 0; slotIdx < catSlots.length && !scheduled; slotIdx++) {
-            const slot = catSlots[slotIdx];
-            if (new Date(slot.time).getTime() < earliestTs) continue;
-
-            const playersBusyThisTime = busyPlayers.get(slot.time);
-            if (koPlayerIds.length > 0 && koPlayerIds.some(id => playersBusyThisTime?.has(id))) continue;
-
-            for (const court of catCourts) {
-              const courtIdx = categoryInfo ? categoryInfo.courtNumbers.indexOf(court) : court - 1;
-              const courtName = categoryInfo ? (categoryInfo.courtNames[courtIdx] || court.toString()) : court.toString();
-              if (isCourtBusy(courtName, slot.time, koDuration)) continue;
-              const { categoryId, duration, ...matchData } = koMatch;
-              const scheduledMatch = { ...matchData, scheduled_time: slot.time, court: courtName };
-
-              scheduledMatches.get(categoryId)!.push(scheduledMatch);
-              scheduledMatchIds.add(matchId);
-              markCourtBusy(courtName, slot.time, koDuration);
-
-              const prevMax = roundMaxTimePerCat.get(categoryId);
-              if (!prevMax || slot.time > prevMax) roundMaxTimePerCat.set(categoryId, slot.time);
-
-              if (!busyPlayers.has(slot.time)) busyPlayers.set(slot.time, new Set());
-              koPlayerIds.forEach(id => busyPlayers.get(slot.time)!.add(id));
-
-              scheduled = true;
-              break;
-            }
-          }
-        }
-
-        if (!scheduled) {
-          const catSched = categories.find(c => c.categoryId === koMatch.categoryId)?.categorySchedule;
-          if (catSched && catSched.length > 0) {
-            const sortedEntries = [...catSched].sort((a, b) => a.date === b.date ? a.start_time.localeCompare(b.start_time) : a.date.localeCompare(b.date));
-            for (const entry of sortedEntries) {
-              if (scheduled) break;
-              const [sh, sm] = entry.start_time.split(':').map(Number);
-              const [eh, em] = entry.end_time.split(':').map(Number);
-              const [ey, emo, ed] = entry.date.split('-').map(Number);
-              const startMin = sh * 60 + (sm || 0);
-              const endMin = eh * 60 + (em || 0);
-              for (let min = startMin; min + koDuration <= endMin && !scheduled; min += koDuration) {
-                const h = Math.floor(min / 60);
-                const m = min % 60;
-                const scheduledTime = new Date(ey, emo - 1, ed, h, m, 0, 0);
-                const timeStr = scheduledTime.toISOString();
-                const slotTs = scheduledTime.getTime();
-                if (slotTs < earliestTs) continue;
-
-                const playersBusyThisTime = busyPlayers.get(timeStr);
-                if (koPlayerIds.length > 0 && koPlayerIds.some(id => playersBusyThisTime?.has(id))) continue;
-
-                for (const court of catCourts) {
-                  const courtIdx = categoryInfo ? categoryInfo.courtNumbers.indexOf(court) : court - 1;
-                  const courtName = categoryInfo ? (categoryInfo.courtNames[courtIdx] || court.toString()) : court.toString();
-                  if (isCourtBusy(courtName, timeStr, koDuration)) continue;
-                  const { categoryId, duration, ...matchData } = koMatch;
-                  const scheduledMatch = { ...matchData, scheduled_time: timeStr, court: courtName };
-
-                  scheduledMatches.get(categoryId)!.push(scheduledMatch);
-                  scheduledMatchIds.add(matchId);
-                  markCourtBusy(courtName, timeStr, koDuration);
-
-                  const prevMax = roundMaxTimePerCat.get(categoryId);
-                  if (!prevMax || timeStr > prevMax) roundMaxTimePerCat.set(categoryId, timeStr);
-
-                  if (!busyPlayers.has(timeStr)) busyPlayers.set(timeStr, new Set());
-                  koPlayerIds.forEach(id => busyPlayers.get(timeStr)!.add(id));
-
-                  scheduled = true;
-                  break;
-                }
-              }
-            }
-          }
-        }
-
-        if (!scheduled) {
-          console.warn(`[MULTI-CAT V7] KO M${koMatch.match_number} (${koMatch.round}) Cat ${koMatch.categoryId.substring(0, 8)}: catSlots + category fallback failed. Trying global fallback beyond category schedule...`);
-          const catDuration2 = koDuration;
-          const globalStartTs = earliestTs;
-          const globalStartDate = new Date(globalStartTs);
-          const [gy, gmo, gd] = [globalStartDate.getFullYear(), globalStartDate.getMonth(), globalStartDate.getDate()];
-          const dayStartMin = globalStartDate.getHours() * 60 + globalStartDate.getMinutes();
-
-          for (let dayOffset = 0; dayOffset < 7 && !scheduled; dayOffset++) {
-            const tryDate = new Date(gy, gmo, gd + dayOffset);
-            const tryDateStr = `${tryDate.getFullYear()}-${String(tryDate.getMonth() + 1).padStart(2, '0')}-${String(tryDate.getDate()).padStart(2, '0')}`;
-            const dayInfo = calculateSlotsForDay(tryDateStr, dailySchedules, dailyStartTime, dailyEndTime, catDuration2);
-            const startMin2 = dayOffset === 0 ? Math.max(dayStartMin, dayInfo.startHour * 60 + dayInfo.startMinute) : dayInfo.startHour * 60 + dayInfo.startMinute;
-            const endMin2 = dayInfo.startHour * 60 + dayInfo.startMinute + dayInfo.slotsPerDay * catDuration2;
-
-            for (let min = startMin2; min + catDuration2 <= endMin2 && !scheduled; min += catDuration2) {
-              const h = Math.floor(min / 60);
-              const m2 = min % 60;
-              const [ty, tmo, td] = tryDateStr.split('-').map(Number);
-              const scheduledTime = new Date(ty, tmo - 1, td, h, m2, 0, 0);
-              const timeStr = scheduledTime.toISOString();
-              const slotTs = scheduledTime.getTime();
-              if (slotTs < earliestTs) continue;
-
-              const playersBusyThisTime = busyPlayers.get(timeStr);
-              if (koPlayerIds.length > 0 && koPlayerIds.some(id => playersBusyThisTime?.has(id))) continue;
-
+        const tryPlace = (windowStart: number, windowEnd: number): boolean => {
+          let start = Math.max(windowStart, earliestTs);
+          // Keep starts on a 5-minute mark without snapping to the group-slot grid.
+          const minute = new Date(start).getMinutes();
+          const bump = (5 - (minute % 5)) % 5;
+          if (bump) start += bump * 60000;
+          while (start + durationMs <= windowEnd) {
+            const timeStr = new Date(start).toISOString();
+            const playersBusyThisTime = busyPlayers.get(timeStr);
+            const playersFree = !(koPlayerIds.length > 0 && koPlayerIds.some(id => playersBusyThisTime?.has(id)));
+            if (playersFree) {
               for (const court of catCourts) {
                 const courtIdx = categoryInfo ? categoryInfo.courtNumbers.indexOf(court) : court - 1;
                 const courtName = categoryInfo ? (categoryInfo.courtNames[courtIdx] || court.toString()) : court.toString();
-                if (isCourtBusy(courtName, timeStr, catDuration2)) continue;
+                if (isCourtBusy(courtName, timeStr, koDuration)) continue;
                 const { categoryId, duration, ...matchData } = koMatch;
-                const scheduledMatch = { ...matchData, scheduled_time: timeStr, court: courtName };
-
-                scheduledMatches.get(categoryId)!.push(scheduledMatch);
+                scheduledMatches.get(categoryId)!.push({ ...matchData, scheduled_time: timeStr, court: courtName });
                 scheduledMatchIds.add(matchId);
-                markCourtBusy(courtName, timeStr, catDuration2);
-
+                markCourtBusy(courtName, timeStr, koDuration);
                 const prevMax = roundMaxTimePerCat.get(categoryId);
                 if (!prevMax || timeStr > prevMax) roundMaxTimePerCat.set(categoryId, timeStr);
-
                 if (!busyPlayers.has(timeStr)) busyPlayers.set(timeStr, new Set());
                 koPlayerIds.forEach(id => busyPlayers.get(timeStr)!.add(id));
-
-                scheduled = true;
-                break;
+                return true;
               }
             }
+            start += 5 * 60000;
+          }
+          return false;
+        };
+
+        let scheduled = false;
+        const catSched = categories.find(c => c.categoryId === koMatch.categoryId)?.categorySchedule;
+        if (catSched && catSched.length > 0) {
+          const sortedEntries = [...catSched].sort((a, b) => a.date === b.date ? a.start_time.localeCompare(b.start_time) : a.date.localeCompare(b.date));
+          for (const entry of sortedEntries) {
+            if (scheduled) break;
+            const windowStart = localMs(entry.date, entry.start_time);
+            let windowEnd = localMs(entry.date, entry.end_time);
+            if (windowEnd <= windowStart) windowEnd += 24 * 60 * 60 * 1000;
+            scheduled = tryPlace(windowStart, windowEnd);
+          }
+        }
+
+        if (!scheduled) {
+          const firstDay = dateKey(Math.max(earliestTs, localMs(startDate, dailyStartTime)));
+          const [fy, fm, fd] = firstDay.split('-').map(Number);
+          for (let dayOffset = 0; dayOffset < 7 && !scheduled; dayOffset++) {
+            const tryDate = new Date(fy, (fm || 1) - 1, (fd || 1) + dayOffset);
+            const tryDateStr = `${tryDate.getFullYear()}-${String(tryDate.getMonth() + 1).padStart(2, '0')}-${String(tryDate.getDate()).padStart(2, '0')}`;
+            const bounds = dayBounds(tryDateStr);
+            scheduled = tryPlace(bounds.start, bounds.end);
           }
         }
 
@@ -968,7 +926,17 @@ export function scheduleMultipleCategories(
 
           const categoryInfo = categoryCourtMap.get(koMatch.categoryId);
           const allowedCourts = categoryInfo ? categoryInfo.courtNumbers : Array.from({ length: numberOfCourts }, (_, i) => i + 1);
-          const koDuration = categoryDurationMap.get(koMatch.categoryId) || koMatch.duration || matchDurationMinutes;
+          const koDuration = koMatch.duration || categoryKnockoutDurationMap.get(koMatch.categoryId) || categoryDurationMap.get(koMatch.categoryId) || matchDurationMinutes;
+          const daySchedule = getDaySchedule(slotInfo.dateStr, dailySchedules, dailyStartTime, dailyEndTime);
+          const [dayEndH, dayEndM] = (daySchedule.end_time || dailyEndTime).split(':').map(Number);
+          const [slotYear, slotMonth, slotDay] = slotInfo.dateStr.split('-').map(Number);
+          let dayEndTs = new Date(slotYear, slotMonth - 1, slotDay, dayEndH || 0, dayEndM || 0, 0, 0).getTime();
+          const dayStartTs = new Date(slotYear, slotMonth - 1, slotDay, slotInfo.startHour, slotInfo.startMinute, 0, 0).getTime();
+          if (dayEndTs <= dayStartTs) dayEndTs += 24 * 60 * 60 * 1000;
+          if (slotTs + koDuration * 60000 > dayEndTs) {
+            remaining.push(koMatch);
+            continue;
+          }
 
           let assignedCourt = 0;
           let courtName = '';
@@ -1086,7 +1054,21 @@ export function scheduleMultipleCategories(
 
           const catInfo = categoryCourtMap.get(tbdMatch.categoryId);
           const catCourts = catInfo ? catInfo.courtNumbers : Array.from({ length: numberOfCourts }, (_, i) => i + 1);
-          const tbdDuration = tbdMatch.duration || categoryDurationMap.get(tbdMatch.categoryId) || matchDurationMinutes;
+          const tbdDuration = tbdMatch.duration || categoryKnockoutDurationMap.get(tbdMatch.categoryId) || categoryDurationMap.get(tbdMatch.categoryId) || matchDurationMinutes;
+          if (new Date(timeStr).getTime() < earliestKOTimestamp(tbdMatch.categoryId)) {
+            remainingMatches.push(tbdMatch);
+            continue;
+          }
+          const tbdDay = getDaySchedule(slotInfo.dateStr, dailySchedules, dailyStartTime, dailyEndTime);
+          const [tbdEndH, tbdEndM] = (tbdDay.end_time || dailyEndTime).split(':').map(Number);
+          const [tbdY, tbdMo, tbdD] = slotInfo.dateStr.split('-').map(Number);
+          let tbdDayEnd = new Date(tbdY, tbdMo - 1, tbdD, tbdEndH || 0, tbdEndM || 0, 0, 0).getTime();
+          const tbdDayStart = new Date(tbdY, tbdMo - 1, tbdD, slotInfo.startHour, slotInfo.startMinute, 0, 0).getTime();
+          if (tbdDayEnd <= tbdDayStart) tbdDayEnd += 24 * 60 * 60 * 1000;
+          if (new Date(timeStr).getTime() + tbdDuration * 60000 > tbdDayEnd) {
+            remainingMatches.push(tbdMatch);
+            continue;
+          }
 
           let assignedCourt = 0;
           let assignedCourtName = '';
@@ -1195,6 +1177,7 @@ export interface ValidatorCategory {
   name: string;
   category_schedule?: CategoryScheduleEntry[] | null;
   match_duration_minutes?: number | null;
+  knockout_match_duration_minutes?: number | null;
 }
 
 /**
@@ -1211,7 +1194,8 @@ export function validateGeneratedSchedule(
   matches: ValidatorMatch[],
   numberOfCourts: number,
   categoriesInfo: ValidatorCategory[],
-  globalMatchDurationMinutes: number = 30
+  globalMatchDurationMinutes: number = 30,
+  globalKnockoutDurationMinutes: number | null = null
 ): ScheduleValidationResult {
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -1268,7 +1252,10 @@ export function validateGeneratedSchedule(
     const startMs = new Date(m.scheduled_time).getTime();
     if (!Number.isFinite(startMs)) continue;
     const cat = m.category_id ? categoryById.get(m.category_id) : undefined;
-    const durationMin = cat?.match_duration_minutes || globalMatchDurationMinutes;
+    const isKo = isKnockoutRound(m.round);
+    const durationMin = isKo
+      ? (cat?.knockout_match_duration_minutes || globalKnockoutDurationMinutes || cat?.match_duration_minutes || globalMatchDurationMinutes)
+      : (cat?.match_duration_minutes || globalMatchDurationMinutes);
     const endMs = startMs + durationMin * 60000;
     const key = m.court || '';
     if (!intervalsByCourt.has(key)) intervalsByCourt.set(key, []);

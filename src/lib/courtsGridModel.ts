@@ -2,6 +2,12 @@
 export const GRID_PAD_BEFORE_MS = 2 * 60 * 60 * 1000;
 export const GRID_PAD_AFTER_MS = 3 * 60 * 60 * 1000;
 
+/** Fixed vertical scale: same pixels per hour for every day and every match length. */
+export const GRID_PX_PER_HOUR = 120;
+
+/** Visible span of the courts grid when the day window is shorter. */
+export const GRID_MIN_SPAN_HOURS = 12;
+
 export type DayScheduleWindow = {
   date: string;
   start_time: string;
@@ -13,6 +19,8 @@ export type CourtsGridMatch = {
   scheduled_time?: string | null;
   court?: string | null;
   match_number?: number | null;
+  round?: string | null;
+  category_id?: string | null;
 };
 
 export type CourtsGridRow<T extends CourtsGridMatch> = {
@@ -26,6 +34,32 @@ export type CourtsGridDay<T extends CourtsGridMatch> = {
   dayLabel: string;
   courts: string[];
   rows: CourtsGridRow<T>[];
+};
+
+export type CourtsGridHourMark = {
+  ts: number;
+  label: string;
+  topPx: number;
+};
+
+export type CourtsGridBlock<T extends CourtsGridMatch> = {
+  match: T;
+  startTs: number;
+  durationMinutes: number;
+  topPx: number;
+  heightPx: number;
+};
+
+export type CourtsGridTimelineDay<T extends CourtsGridMatch> = {
+  dayKey: string;
+  dayLabel: string;
+  courts: string[];
+  startTs: number;
+  endTs: number;
+  heightPx: number;
+  pxPerHour: number;
+  hours: CourtsGridHourMark[];
+  blocksByCourt: Record<string, CourtsGridBlock<T>[]>;
 };
 
 /** Truncate a timestamp to the local minute. Used as the grid row key. */
@@ -80,6 +114,7 @@ function snapToDurationSlot(ts: number, anchorTs: number, durationMs: number): n
 /**
  * Courts grid: duration slots for empty drop targets, plus a row for every
  * actual match minute so a game is never drawn on a different hour.
+ * Kept for callers that still need discrete rows; the UI uses the timeline.
  */
 export function buildCourtsGridModel<T extends CourtsGridMatch>(
   list: T[],
@@ -196,6 +231,163 @@ export function buildCourtsGridModel<T extends CourtsGridMatch>(
   }
 
   return result;
+}
+
+function minutesFromMidnight(ts: number): number {
+  const d = new Date(ts);
+  return d.getHours() * 60 + d.getMinutes();
+}
+
+function atLocalMinutes(dayKey: string, totalMinutes: number): number {
+  const [yy, mm, dd] = dayKey.split('-').map(Number);
+  const dayOffset = Math.floor(totalMinutes / (24 * 60));
+  const mins = ((totalMinutes % (24 * 60)) + 24 * 60) % (24 * 60);
+  return new Date(yy, mm - 1, dd + dayOffset, Math.floor(mins / 60), mins % 60, 0, 0).getTime();
+}
+
+/**
+ * Timeline grid: fixed hourly scale. Each match is placed at its scheduled
+ * minute (never snapped to a duration slot) and its block height equals
+ * that match duration.
+ */
+export function buildCourtsTimelineModel<T extends CourtsGridMatch>(
+  list: T[],
+  options: {
+    dayStartTime?: string;
+    dayEndTime?: string;
+    dailySchedules?: DayScheduleWindow[];
+    durationOf: (match: T) => number;
+    pxPerHour?: number;
+    minSpanHours?: number;
+  }
+): CourtsGridTimelineDay<T>[] {
+  const dayStartTime = options.dayStartTime || '09:00';
+  const dayEndTime = options.dayEndTime || '21:00';
+  const dailySchedules = options.dailySchedules || [];
+  const pxPerHour = options.pxPerHour || GRID_PX_PER_HOUR;
+  const minSpanHours = options.minSpanHours ?? GRID_MIN_SPAN_HOURS;
+  const pxPerMinute = pxPerHour / 60;
+
+  const byDay = new Map<string, T[]>();
+  for (const m of list) {
+    if (!m.scheduled_time) continue;
+    const ts = new Date(m.scheduled_time).getTime();
+    if (Number.isNaN(ts)) continue;
+    const dayKey = localDayKey(ts);
+    if (!byDay.has(dayKey)) byDay.set(dayKey, []);
+    byDay.get(dayKey)!.push(m);
+  }
+
+  const result: CourtsGridTimelineDay<T>[] = [];
+  for (const dayKey of [...byDay.keys()].sort()) {
+    const dayMatches = byDay.get(dayKey)!;
+    const courtSet = new Set<string>();
+    dayMatches.forEach((m) => {
+      if (m.court && m.court.trim()) courtSet.add(m.court.trim());
+    });
+    const courts = [...courtSet].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+    const [yy, mm, dd] = dayKey.split('-').map(Number);
+    const { start: windowStart, end: windowEnd } = resolveDayWindow(
+      dayKey,
+      dailySchedules,
+      dayStartTime,
+      dayEndTime
+    );
+    const [startH, startM] = windowStart.split(':').map(Number);
+    const [endH, endM] = windowEnd.split(':').map(Number);
+    let startMin = (startH || 0) * 60 + (startM || 0);
+    let endMin = (endH || 0) * 60 + (endM || 0);
+    if (endMin <= startMin) endMin += 24 * 60;
+
+    for (const m of dayMatches) {
+      const mTs = new Date(m.scheduled_time!).getTime();
+      if (Number.isNaN(mTs)) continue;
+      const mStart = minutesFromMidnight(mTs);
+      const duration = Math.max(1, options.durationOf(m) || 30);
+      startMin = Math.min(startMin, mStart);
+      endMin = Math.max(endMin, mStart + duration);
+    }
+
+    // Align the scale to the hour so labels stay on a fixed grid.
+    startMin = Math.floor(startMin / 60) * 60;
+    endMin = Math.ceil(endMin / 60) * 60;
+    if (endMin - startMin < minSpanHours * 60) {
+      endMin = startMin + minSpanHours * 60;
+    }
+
+    const startTs = atLocalMinutes(dayKey, startMin);
+    const endTs = atLocalMinutes(dayKey, endMin);
+    const heightPx = ((endTs - startTs) / 60000) * pxPerMinute;
+
+    const hours: CourtsGridHourMark[] = [];
+    for (let ts = startTs; ts <= endTs; ts += 60 * 60 * 1000) {
+      hours.push({
+        ts,
+        label: formatGridTimeLabel(ts),
+        topPx: ((ts - startTs) / 60000) * pxPerMinute,
+      });
+    }
+
+    const blocksByCourt: Record<string, CourtsGridBlock<T>[]> = {};
+    courts.forEach((c) => {
+      blocksByCourt[c] = [];
+    });
+
+    const sortedDayMatches = [...dayMatches].sort((a, b) => {
+      const ta = new Date(a.scheduled_time!).getTime();
+      const tb = new Date(b.scheduled_time!).getTime();
+      if (ta !== tb) return ta - tb;
+      return (a.match_number || 0) - (b.match_number || 0);
+    });
+
+    for (const m of sortedDayMatches) {
+      const court = (m.court || '').trim();
+      if (!court || !blocksByCourt[court]) continue;
+      const startTsMatch = toMinuteTimestamp(new Date(m.scheduled_time!).getTime());
+      const durationMinutes = Math.max(1, options.durationOf(m) || 30);
+      blocksByCourt[court].push({
+        match: m,
+        startTs: startTsMatch,
+        durationMinutes,
+        topPx: ((startTsMatch - startTs) / 60000) * pxPerMinute,
+        heightPx: durationMinutes * pxPerMinute,
+      });
+    }
+
+    const dayLabel = new Date(yy, mm - 1, dd).toLocaleDateString('pt-PT', {
+      weekday: 'long',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    });
+    result.push({
+      dayKey,
+      dayLabel,
+      courts,
+      startTs,
+      endTs,
+      heightPx,
+      pxPerHour,
+      hours,
+      blocksByCourt,
+    });
+  }
+
+  return result;
+}
+
+/** Snap a drop Y position on the timeline to a 5-minute mark, never to duration slots. */
+export function timelineDropTimestamp(
+  dayStartTs: number,
+  offsetY: number,
+  pxPerHour: number,
+  snapMinutes = 5
+): number {
+  const pxPerMinute = pxPerHour / 60;
+  const rawMinutes = offsetY / pxPerMinute;
+  const snapped = Math.round(rawMinutes / snapMinutes) * snapMinutes;
+  return toMinuteTimestamp(dayStartTs + Math.max(0, snapped) * 60000);
 }
 
 /** Row a match occupies: its scheduled minute, not a floored duration slot. */

@@ -231,17 +231,21 @@ export function generateTournamentSchedule(
   dailySchedules: DailySchedule[] = [],
   knockoutStage: string = 'semifinals',
   outdoorCourtIndices: Set<number> = new Set(),
-  hasThirdPlace: boolean = true
+  hasThirdPlace: boolean = true,
+  knockoutMatchDurationMinutes: number | null = null
 ): ScheduledMatch[] {
   const sortedTeams = [...teams].sort((a, b) => (a.seed || 0) - (b.seed || 0));
   const matches: ScheduledMatch[] = [];
+  const knockoutDuration = knockoutMatchDurationMinutes && knockoutMatchDurationMinutes > 0
+    ? knockoutMatchDurationMinutes
+    : matchDurationMinutes;
 
   if (format === 'single_elimination') {
-    return generateSingleEliminationSchedule(sortedTeams, numberOfCourts, startDate, dailyStartTime, dailyEndTime, matchDurationMinutes, !!skipLaterRounds, dailySchedules);
+    return generateSingleEliminationSchedule(sortedTeams, numberOfCourts, startDate, dailyStartTime, dailyEndTime, knockoutDuration, !!skipLaterRounds, dailySchedules);
   } else if (format === 'round_robin') {
     return generateRoundRobinSchedule(sortedTeams, numberOfCourts, startDate, dailyStartTime, dailyEndTime, matchDurationMinutes, dailySchedules, outdoorCourtIndices);
   } else if (format === 'groups_knockout') {
-    return generateGroupStageSchedule(sortedTeams, numberOfCourts, startDate, dailyStartTime, dailyEndTime, matchDurationMinutes, dailySchedules, knockoutStage, outdoorCourtIndices, hasThirdPlace);
+    return generateGroupStageSchedule(sortedTeams, numberOfCourts, startDate, dailyStartTime, dailyEndTime, matchDurationMinutes, dailySchedules, knockoutStage, outdoorCourtIndices, hasThirdPlace, knockoutDuration);
   }
 
   return matches;
@@ -516,7 +520,8 @@ function generateGroupStageSchedule(
   dailySchedules: DailySchedule[] = [],
   knockoutStage: string = 'semifinals',
   outdoorCourtIndices: Set<number> = new Set(),
-  hasThirdPlace: boolean = true
+  hasThirdPlace: boolean = true,
+  knockoutMatchDurationMinutes: number = matchDurationMinutes
 ): ScheduledMatch[] {
 
   const teamsByGroup = new Map<string, Team[]>();
@@ -750,7 +755,7 @@ function generateGroupStageSchedule(
   const [koEndH, koEndM] = endTime.split(':').map(Number);
   const [koStartH, koStartM] = startTime.split(':').map(Number);
   const advanceTime = () => {
-    knockoutTime = new Date(knockoutTime.getTime() + matchDurationMinutes * 60000);
+    knockoutTime = new Date(knockoutTime.getTime() + knockoutMatchDurationMinutes * 60000);
     const koEndMinutes = koEndH * 60 + (koEndM || 0);
     const currentMinutes = knockoutTime.getHours() * 60 + knockoutTime.getMinutes();
     if (currentMinutes >= koEndMinutes) {

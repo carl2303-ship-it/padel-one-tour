@@ -33,6 +33,7 @@ import { recalculateSeedsByLevel } from '../lib/levelSeeding';
 import { selectInChunks } from '../lib/selectInChunks';
 import type { TeamStats, MatchData } from '../lib/groups';
 import { scheduleMultipleCategories, validateGeneratedSchedule } from '../lib/multiCategoryScheduler';
+import { MATCH_DURATION_OPTIONS } from '../lib/matchDuration';
 import { scheduleCategoryRoundRobin } from '../lib/categoryRoundRobinScheduler';
 import { updateLeagueStandings, calculateIndividualFinalPositions } from '../lib/leagueStandings';
 import { exportTournamentPDF } from '../lib/pdfExport';
@@ -1431,7 +1432,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
       const [categoriesResult, teamsResult, confrontationsResult, standingsResult] = await Promise.all([
         supabase
           .from('tournament_categories')
-          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, has_third_place_match, accepted_levels, min_level, max_level')
+          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, knockout_match_duration_minutes, has_third_place_match, accepted_levels, min_level, max_level')
           .eq('tournament_id', tournament.id)
           .order('name'),
         supabase
@@ -1467,7 +1468,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
           : Promise.resolve({ data: [] as unknown[], error: null }),
         supabase
           .from('tournament_categories')
-          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, registration_fee, member_price, non_member_price, swiss_rounds, has_third_place_match, accepted_levels, min_level, max_level, game_format')
+          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, knockout_match_duration_minutes, registration_fee, member_price, non_member_price, swiss_rounds, has_third_place_match, accepted_levels, min_level, max_level, game_format')
           .eq('tournament_id', tournament.id)
           .order('name'),
       ]);
@@ -1498,7 +1499,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
           .order('match_number', { ascending: true }),
         supabase
           .from('tournament_categories')
-          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, registration_fee, member_price, non_member_price, swiss_rounds, has_third_place_match, accepted_levels, min_level, max_level')
+          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, knockout_match_duration_minutes, registration_fee, member_price, non_member_price, swiss_rounds, has_third_place_match, accepted_levels, min_level, max_level')
           .eq('tournament_id', tournament.id)
           .order('name')
       ]);
@@ -1781,7 +1782,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
           .order('match_number', { ascending: true }),
         supabase
           .from('tournament_categories')
-          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, registration_fee, member_price, non_member_price, swiss_rounds, has_third_place_match, accepted_levels, min_level, max_level')
+          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, knockout_match_duration_minutes, registration_fee, member_price, non_member_price, swiss_rounds, has_third_place_match, accepted_levels, min_level, max_level')
           .eq('tournament_id', tournament.id)
           .order('name')
       ]);
@@ -5051,6 +5052,8 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
       const startTime = currentTournament.daily_start_time || '09:00';
       const endTime = currentTournament.daily_end_time || '21:00';
       const matchDuration = currentTournament.match_duration_minutes || 30;
+      const knockoutMatchDuration = currentTournament.knockout_match_duration_minutes || null;
+      const knockoutStep = knockoutMatchDuration || matchDuration;
       const dailySchedules = currentTournament.daily_schedules || [];
       
       // Tournament format is the single source of truth
@@ -5265,7 +5268,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
         });
 
         // Final
-        knockoutTime = new Date(knockoutTime.getTime() + matchDuration * 60000);
+        knockoutTime = new Date(knockoutTime.getTime() + knockoutStep * 60000);
         if (knockoutTime >= endOfDay) {
           knockoutTime.setDate(knockoutTime.getDate() + 1);
           knockoutTime.setHours(parseInt(startTime.split(':')[0]), parseInt(startTime.split(':')[1] || '0'), 0, 0);
@@ -5387,7 +5390,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
           let koEndOfDay = getKoEndOfDay(koTime);
 
           const advanceKoTime = () => {
-            koTime = new Date(koTime.getTime() + matchDuration * 60000);
+            koTime = new Date(koTime.getTime() + knockoutStep * 60000);
             if (koTime >= koEndOfDay) {
               const nextDay = new Date(koTime);
               nextDay.setDate(nextDay.getDate() + 1);
@@ -5712,7 +5715,11 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
             endTime,
             matchDuration,
             false,
-            dailySchedules
+            dailySchedules,
+            'semifinals',
+            new Set(),
+            true,
+            knockoutMatchDuration
           );
           
           matchesToInsert = teamMatches.map(m => {
@@ -6245,6 +6252,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
               const matchedCourtNames = (catCourtNames || []).filter(name => allCourtNames.includes(name));
               const catSchedule = (category as any).category_schedule || null;
               const catMatchDuration = (category as any).match_duration_minutes || null;
+              const catKnockoutDuration = (category as any).knockout_match_duration_minutes || null;
               const catFormat = schedFormat || 'single_elimination';
               
               // Para groups_knockout, criar knockoutTeams TBD baseados no knockoutStage
@@ -6275,6 +6283,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
                 courtNames: matchedCourtNames.length > 0 ? matchedCourtNames : undefined,
                 categorySchedule: catSchedule,
                 matchDurationMinutes: catMatchDuration,
+                knockoutMatchDurationMinutes: catKnockoutDuration,
                 hasThirdPlace: (category as any).has_third_place_match ?? true,
               };
             });
@@ -6289,7 +6298,8 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
             matchDuration,
             [],
             dailySchedules,
-            allCourtNames
+            allCourtNames,
+            knockoutMatchDuration
           );
           
           // Converter o resultado (Map<categoryId, ScheduledMatch[]>) em matchesToInsert
@@ -6335,7 +6345,8 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
             dailySchedules,
             tournamentKnockoutStage,
             outdoorCourtIndices,
-            tournamentHasThirdPlace
+            tournamentHasThirdPlace,
+            knockoutMatchDuration
           );
           
           matchesToInsert = teamMatches.map(m => {
@@ -6412,8 +6423,10 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
             name: c.name,
             category_schedule: (c as any).category_schedule || null,
             match_duration_minutes: (c as any).match_duration_minutes || null,
+            knockout_match_duration_minutes: (c as any).knockout_match_duration_minutes || null,
           })),
-          matchDuration
+          matchDuration,
+          knockoutMatchDuration
         );
         validation.warnings.unshift(...scheduleWarnings);
 
@@ -8097,14 +8110,40 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
                         await supabase.from('tournaments').update({ match_duration_minutes: val }).eq('id', currentTournament.id);
                       }}
                       className="text-sm border border-gray-300 rounded px-2 py-1 focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                      aria-label={t.tournament.matchDuration}
                     >
-                      {Array.from({ length: 13 }, (_, i) => i + 8).map((min) => (
-                        <option key={min} value={min}>{min} min</option>
-                      ))}
-                      {Array.from({ length: 20 }, (_, i) => 25 + i * 5).map((min) => (
+                      {MATCH_DURATION_OPTIONS.map((min) => (
                         <option key={min} value={min}>{min} min</option>
                       ))}
                     </select>
+                  </div>
+                  <div className="flex flex-col gap-1 min-w-0">
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-1.5 min-w-0">
+                      <label className="text-xs sm:text-sm text-gray-600 leading-tight">
+                        {t.tournament.knockoutMatchDuration}
+                      </label>
+                      <select
+                        value={currentTournament.knockout_match_duration_minutes || ''}
+                        onChange={async (e) => {
+                          const raw = e.target.value;
+                          const val = raw ? parseInt(raw, 10) : null;
+                          const updated = { ...currentTournament, knockout_match_duration_minutes: val };
+                          setCurrentTournament(updated);
+                          await supabase.from('tournaments').update({ knockout_match_duration_minutes: val }).eq('id', currentTournament.id);
+                        }}
+                        className="text-sm border border-gray-300 rounded px-2 py-1.5 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 max-w-full"
+                        title={t.tournament.knockoutMatchDurationHelper}
+                        aria-label={t.tournament.knockoutMatchDuration}
+                      >
+                        <option value="">{t.tournament.knockoutMatchDurationSame}</option>
+                        {MATCH_DURATION_OPTIONS.map((min) => (
+                          <option key={min} value={min}>{min} min</option>
+                        ))}
+                      </select>
+                    </div>
+                    <p className="text-[11px] sm:text-xs text-gray-500 leading-snug max-w-xs">
+                      {t.tournament.knockoutMatchDurationHelper}
+                    </p>
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -8193,6 +8232,8 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
                   controlledSortBy={matchViewSortBy}
                   onSortByChange={setMatchViewSortBy}
                   matchDurationMinutes={currentTournament.match_duration_minutes || 30}
+                  knockoutMatchDurationMinutes={currentTournament.knockout_match_duration_minutes || null}
+                  tournamentDurations={currentTournament}
                   dayStartTime={currentTournament.daily_start_time || currentTournament.start_time || '09:00'}
                   dayEndTime={currentTournament.daily_end_time || currentTournament.end_time || '21:00'}
                   dailySchedules={currentTournament.daily_schedules || []}
