@@ -529,6 +529,31 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
       }
     }
 
+    const { data: categoriesForCourts } = await supabase
+      .from('tournament_categories')
+      .select('id, court_names')
+      .eq('tournament_id', tournament.id);
+
+    if (categoriesForCourts && categoriesForCourts.length > 0 && effectiveCourtNames.length > 0) {
+      for (const category of categoriesForCourts) {
+        const savedNames = (category.court_names || []) as string[];
+        if (savedNames.length === 0) continue;
+        const matchedNames = savedNames.filter(name => effectiveCourtNames.includes(name));
+        const nextNames = matchedNames.length > 0 ? matchedNames : effectiveCourtNames;
+        const unchanged = nextNames.length === savedNames.length && nextNames.every((name, index) => name === savedNames[index]);
+        if (unchanged) continue;
+        const { error: categoryCourtsError } = await supabase
+          .from('tournament_categories')
+          .update({ court_names: nextNames })
+          .eq('id', category.id);
+        if (categoryCourtsError) {
+          setError(categoryCourtsError.message);
+          setLoading(false);
+          return;
+        }
+      }
+    }
+
     if (formData.status === 'cancelled' && tournament.status !== 'cancelled') {
       await supabase
         .from('court_bookings')

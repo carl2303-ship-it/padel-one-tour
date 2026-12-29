@@ -191,8 +191,19 @@ export function scheduleMultipleCategories(
           courtNames.push(courtName);
         }
       });
-      
-      categoryCourtMap.set(cat.categoryId, { courtNumbers, courtNames });
+
+      // Nomes antigos (outro clube / campos fictícios) não batem com os campos
+      // actuais do torneio. Sem este fallback a categoria fica com 0 campos e o
+      // agendamento dos TBD entra em ciclo infinito.
+      if (courtNumbers.length === 0) {
+        const allNumbers = Array.from({ length: numberOfCourts }, (_, i) => i + 1);
+        const fallbackNames = allCourtNames.length > 0
+          ? allCourtNames
+          : allNumbers.map(n => n.toString());
+        categoryCourtMap.set(cat.categoryId, { courtNumbers: allNumbers, courtNames: fallbackNames });
+      } else {
+        categoryCourtMap.set(cat.categoryId, { courtNumbers, courtNames });
+      }
     } else {
       // Category uses all courts
       const allNumbers = Array.from({ length: numberOfCourts }, (_, i) => i + 1);
@@ -1050,8 +1061,11 @@ export function scheduleMultipleCategories(
 
 
       const pendingMatches = [...matchesInGroup];
+      let pendingAttempts = 0;
+      const maxPendingAttempts = 10000;
 
-      while (pendingMatches.length > 0) {
+      while (pendingMatches.length > 0 && pendingAttempts < maxPendingAttempts) {
+        pendingAttempts++;
         const slotIndex = currentTimeSlot;
         const slotInfo = getDateForSlot(startDate, slotIndex, dailySchedules, dailyStartTime, dailyEndTime, matchDurationMinutes);
         const totalMinutesFromStart = slotInfo.slotInDay * matchDurationMinutes;
@@ -1064,6 +1078,7 @@ export function scheduleMultipleCategories(
 
         let matchesScheduledThisSlot = 0;
         const remainingMatches: typeof pendingMatches = [];
+        const pendingBefore = pendingMatches.length;
 
         for (const tbdMatch of pendingMatches) {
           const matchId = `${tbdMatch.categoryId}_${tbdMatch.match_number}`;
@@ -1109,6 +1124,15 @@ export function scheduleMultipleCategories(
         pendingMatches.push(...remainingMatches);
 
         currentTimeSlot++;
+
+        if (pendingMatches.length === pendingBefore && matchesScheduledThisSlot === 0) {
+          const anyUsableCourt = pendingMatches.some(match => {
+            const catInfo = categoryCourtMap.get(match.categoryId);
+            const catCourts = catInfo ? catInfo.courtNumbers : Array.from({ length: numberOfCourts }, (_, i) => i + 1);
+            return catCourts.length > 0;
+          });
+          if (!anyUsableCourt) break;
+        }
       }
     }
   }

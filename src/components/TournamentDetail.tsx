@@ -6242,6 +6242,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
               const categoryTeams = teams.filter(t => t.category_id === category.id);
               const catKnockoutStage = (category as any).knockout_stage || 'semifinals';
               const catCourtNames = (category as any).court_names as string[] | null | undefined;
+              const matchedCourtNames = (catCourtNames || []).filter(name => allCourtNames.includes(name));
               const catSchedule = (category as any).category_schedule || null;
               const catMatchDuration = (category as any).match_duration_minutes || null;
               const catFormat = schedFormat || 'single_elimination';
@@ -6271,7 +6272,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
                 format: catFormat,
                 knockoutStage: catKnockoutStage,
                 knockoutTeams: knockoutTeams,
-                courtNames: catCourtNames || undefined,
+                courtNames: matchedCourtNames.length > 0 ? matchedCourtNames : undefined,
                 categorySchedule: catSchedule,
                 matchDurationMinutes: catMatchDuration,
                 hasThirdPlace: (category as any).has_third_place_match ?? true,

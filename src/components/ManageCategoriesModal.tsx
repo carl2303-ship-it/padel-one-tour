@@ -39,6 +39,15 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
   const [tournamentRoundRobinType, setTournamentRoundRobinType] = useState<string | null>(null);
   const [tournamentSwissRounds, setTournamentSwissRounds] = useState<number>(5);
 
+  const reconcileCourtNames = (saved: string[] | null | undefined, courts: Array<{ name: string }>) => {
+    const clubNames = courts.map(court => court.name);
+    if (clubNames.length === 0) return saved || [];
+    const matched = (saved || []).filter(name => clubNames.includes(name));
+    if (matched.length > 0) return matched;
+    if (saved && saved.length > 0) return [...clubNames];
+    return [];
+  };
+
   const individualFormats = ['individual_groups_knockout', 'mixed_american'];
   const isGroupsFormat = (fmt: string) => ['groups_knockout', 'individual_groups_knockout', 'super_teams', 'crossed_playoffs_teams', 'mixed_american'].includes(fmt);
   const isSwissFormat = (fmt: string) => fmt === 'swiss_teams';
@@ -50,6 +59,28 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
     fetchClubCourts();
     fetchTournamentType();
   }, [tournamentId]);
+
+  useEffect(() => {
+    if (clubCourts.length === 0) return;
+    setCategories(prev => {
+      let changed = false;
+      const next = prev.map(category => {
+        const court_names = reconcileCourtNames(category.court_names, clubCourts);
+        const same = court_names.length === (category.court_names || []).length
+          && court_names.every((name, index) => name === category.court_names?.[index]);
+        if (!same) changed = true;
+        return same ? category : { ...category, court_names };
+      });
+      return changed ? next : prev;
+    });
+    setEditingCategory(prev => {
+      if (!prev) return prev;
+      const court_names = reconcileCourtNames(prev.court_names, clubCourts);
+      const same = court_names.length === (prev.court_names || []).length
+        && court_names.every((name, index) => name === prev.court_names?.[index]);
+      return same ? prev : { ...prev, court_names };
+    });
+  }, [clubCourts]);
 
   const fetchTournamentType = async () => {
     const { data } = await supabase
@@ -120,7 +151,10 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
       return;
     }
 
-    setCategories(data || []);
+    setCategories((data || []).map(category => ({
+      ...category,
+      court_names: reconcileCourtNames(category.court_names, clubCourts),
+    })));
   };
 
   const handleAddCategory = async () => {
