@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Loader2, Save, Trophy, X } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import type { ClubLeagueConfrontation, ClubLeaguePlayer, ClubLeagueTeam } from '../lib/supabase';
@@ -155,6 +155,12 @@ export default function ClubTournamentResultsModal({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const teamsRef = useRef(teams);
+  teamsRef.current = teams;
+  const homeTeamRef = useRef(homeTeam);
+  homeTeamRef.current = homeTeam;
+  const awayTeamRef = useRef(awayTeam);
+  awayTeamRef.current = awayTeam;
 
   useEffect(() => {
     const load = async () => {
@@ -198,10 +204,10 @@ export default function ClubTournamentResultsModal({
           setWinnerText('');
         } else if (confrontation.winner_team_id === confrontation.home_team_id) {
           setOutcome('home');
-          setWinnerText(`${homeTeam?.name || 'A equipa da casa'} ganhou a jornada, ${confrontation.home_duos_won ?? 0}-${confrontation.away_duos_won ?? 0} em duplas.`);
+          setWinnerText(`${homeTeamRef.current?.name || 'A equipa da casa'} ganhou a jornada, ${confrontation.home_duos_won ?? 0}-${confrontation.away_duos_won ?? 0} em duplas.`);
         } else {
           setOutcome('away');
-          setWinnerText(`${awayTeam?.name || 'A equipa de fora'} ganhou a jornada, ${confrontation.away_duos_won ?? 0}-${confrontation.home_duos_won ?? 0} em duplas.`);
+          setWinnerText(`${awayTeamRef.current?.name || 'A equipa de fora'} ganhou a jornada, ${confrontation.away_duos_won ?? 0}-${confrontation.home_duos_won ?? 0} em duplas.`);
         }
 
         if (confrontation.winner_team_id && nextMatchdayId) {
@@ -211,7 +217,7 @@ export default function ClubTournamentResultsModal({
             .eq('matchday_id', nextMatchdayId)
             .eq('team_id', confrontation.winner_team_id)
             .order('duo_order');
-          const roster = teams.find((team) => team.id === confrontation.winner_team_id)?.club_league_players || [];
+          const roster = teamsRef.current.find((team) => team.id === confrontation.winner_team_id)?.club_league_players || [];
           const nameOf = (id: string) => roster.find((player) => player.id === id)?.name || 'Jogador';
           setWinnerDoubles(
             (doubles || []).map((row) => ({
@@ -224,7 +230,9 @@ export default function ClubTournamentResultsModal({
       setLoading(false);
     };
     void load();
-  }, [confrontation.id, confrontation.matchday_id, confrontation.status, confrontation.tournament_id, confrontation.winner_team_id, confrontation.home_team_id, nextMatchdayId, teams]);
+    // `teams` muda de referência a cada poll de 8s. Recarregar aqui apagava os sets
+    // que o organizador estava a escrever e impedia gravar o resultado.
+  }, [confrontation.id, confrontation.matchday_id, confrontation.status, confrontation.tournament_id, confrontation.winner_team_id, confrontation.home_team_id, confrontation.home_duos_won, confrontation.away_duos_won, nextMatchdayId]);
 
   const save = async () => {
     setError('');

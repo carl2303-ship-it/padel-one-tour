@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Save, Sparkles, X } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import type { ClubLeagueConfrontation, ClubLeaguePlayer, ClubLeagueTeam } from '../lib/supabase';
@@ -49,6 +49,8 @@ export default function ClubTournamentLineupModal({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const playersRef = useRef(players);
+  playersRef.current = players;
 
   const rosterMessage = clubTournamentRosterMessage({
     courts,
@@ -68,7 +70,8 @@ export default function ClubTournamentLineupModal({
     const load = async () => {
       setLoading(true);
       setError('');
-      const accountIds = players.map((player) => player.player_account_id).filter((id): id is string => !!id);
+      const roster = playersRef.current;
+      const accountIds = roster.map((player) => player.player_account_id).filter((id): id is string => !!id);
       const [{ data: neededData }, { data: closedData }, { data: startedData }, { data: current }, { data: previous }, accountsRes] = await Promise.all([
         supabase.rpc('club_tournament_doubles_needed', { p_tournament_id: confrontation.tournament_id }),
         confrontation.matchday_id
@@ -102,7 +105,7 @@ export default function ClubTournamentLineupModal({
 
       const nextLevels: Record<string, number> = {};
       const levelByAccount = new Map((accountsRes.data || []).map((row) => [row.id, Number(row.level)]));
-      for (const player of players) {
+      for (const player of roster) {
         const accountLevel = player.player_account_id ? levelByAccount.get(player.player_account_id) : undefined;
         nextLevels[player.id] = accountLevel != null && Number.isFinite(accountLevel)
           ? accountLevel
@@ -130,7 +133,9 @@ export default function ClubTournamentLineupModal({
       setLoading(false);
     };
     void load();
-  }, [confrontation.matchday_id, confrontation.tournament_id, players, team.id]);
+    // Não depender da referência de `players`: o poll do torneio recria o plantel
+    // e apagava as duplas ainda por gravar.
+  }, [confrontation.matchday_id, confrontation.tournament_id, confrontation.scheduled_time, confrontation.status, team.id]);
 
   const usedIds = new Set(pairs.flatMap((pair) => [pair.player1_id, pair.player2_id]).filter(Boolean));
   const canEdit = !locked;

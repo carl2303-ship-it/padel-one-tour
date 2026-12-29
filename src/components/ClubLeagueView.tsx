@@ -384,6 +384,9 @@ export default function ClubLeagueView({
   useEffect(() => {
     if (!isTournament) return;
     const poll = window.setInterval(() => {
+      // Com o modal aberto, um reload troca `teams` e o formulário de resultados
+      // (e o rascunho das duplas) não pode ser reiniciado a meio da escrita.
+      if (resultsCtx || lineupCtx) return;
       void load(true);
     }, 8000);
     const clock = window.setInterval(() => setNowTick(Date.now()), 30000);
@@ -391,7 +394,7 @@ export default function ClubLeagueView({
       window.clearInterval(poll);
       window.clearInterval(clock);
     };
-  }, [isTournament, load]);
+  }, [isTournament, load, resultsCtx, lineupCtx]);
 
   const rosterChanged = (message: string) => {
     setAddingToTeamId(null);
