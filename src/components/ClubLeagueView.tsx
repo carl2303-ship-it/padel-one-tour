@@ -1317,13 +1317,13 @@ export default function ClubLeagueView({
       )}
 
       {tab === 'standings' && (
-        <div className={`bg-white rounded-xl shadow-lg ${isTournament ? 'overflow-x-hidden' : 'overflow-x-auto'}`}>
+        <div className="bg-white rounded-xl shadow-lg overflow-x-auto">
           <div className="p-4 border-b flex items-center gap-2">
             <Trophy className="w-5 h-5 text-amber-500" />
             <h3 className="font-semibold">Classificação</h3>
             <span className="text-xs text-gray-500">
               {isTournament
-                ? 'Ganha a jornada quem vencer mais duplas. Vitória 3 pts · Derrota 1 pt. Empate fica registado, sem vencedor.'
+                ? 'Ganha a jornada quem vencer mais duplas. Vitória 3 pts · Empate 1 pt · Derrota 0 pts.'
                 : 'Vitória 3 pts · Derrota 1 pt · Desempate: H2H → V → Diff sets → Sets ganhos'}
             </span>
           </div>
@@ -1334,6 +1334,7 @@ export default function ClubLeagueView({
                 <th className="px-3 py-2">{isTournament ? 'Equipa' : 'Clube'}</th>
                 <th className="px-3 py-2 text-center">J</th>
                 <th className="px-3 py-2 text-center">V</th>
+                {isTournament && <th className="px-3 py-2 text-center">E</th>}
                 <th className="px-3 py-2 text-center">D</th>
                 <th className="px-3 py-2 text-center">Sets</th>
                 <th className="px-3 py-2 text-center">Diff</th>
@@ -1349,6 +1350,7 @@ export default function ClubLeagueView({
                   </td>
                   <td className="px-3 py-2 text-center">{row.played}</td>
                   <td className="px-3 py-2 text-center">{row.won}</td>
+                  {isTournament && <td className="px-3 py-2 text-center">{row.drawn ?? 0}</td>}
                   <td className="px-3 py-2 text-center">{row.lost}</td>
                   <td className="px-3 py-2 text-center">
                     {row.sets_won}-{row.sets_lost}
@@ -1359,7 +1361,7 @@ export default function ClubLeagueView({
               ))}
               {rankedStandings.length === 0 && (
                 <tr>
-                  <td colSpan={8} className="px-3 py-6 text-center text-gray-500">
+                  <td colSpan={isTournament ? 9 : 8} className="px-3 py-6 text-center text-gray-500">
                     Sem classificação ainda.
                   </td>
                 </tr>

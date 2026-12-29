@@ -146,6 +146,7 @@ export type ClubTournamentStandingRow = {
   teamId: string;
   played: number;
   won: number;
+  drawn: number;
   lost: number;
   setsWon: number;
   setsLost: number;
@@ -162,7 +163,7 @@ type StandingMatch = {
   awaySetsWon: number;
 };
 
-/** Classificação do Torneio Clubes. Empate conta como jornada jogada, sem vitória inventada. */
+/** Classificação do Torneio Clubes: vitória 3, empate 1, derrota 0. */
 export function buildClubTournamentStandings(
   teamIds: string[],
   matches: StandingMatch[],
@@ -173,6 +174,7 @@ export function buildClubTournamentStandings(
       teamId: id,
       played: 0,
       won: 0,
+      drawn: 0,
       lost: 0,
       setsWon: 0,
       setsLost: 0,
@@ -196,12 +198,15 @@ export function buildClubTournamentStandings(
       home.won += 1;
       home.points += 3;
       away.lost += 1;
-      away.points += 1;
     } else if (match.winnerTeamId === match.awayTeamId) {
       away.won += 1;
       away.points += 3;
       home.lost += 1;
+    } else {
+      home.drawn += 1;
+      away.drawn += 1;
       home.points += 1;
+      away.points += 1;
     }
   }
 

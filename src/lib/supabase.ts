@@ -263,6 +263,7 @@ export type ClubLeagueStanding = {
   team_id: string;
   played: number;
   won: number;
+  drawn: number;
   lost: number;
   sets_won: number;
   sets_lost: number;

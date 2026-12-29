@@ -81,6 +81,7 @@ async function refreshClubTournamentStandings(tournamentId: string, categoryId: 
         team_id: row.teamId,
         played: row.played,
         won: row.won,
+        drawn: row.drawn,
         lost: row.lost,
         sets_won: row.setsWon,
         sets_lost: row.setsLost,
@@ -261,7 +262,7 @@ export default function ClubTournamentResultsModal({
     }
     if (nextOutcome === 'tie') {
       setWinnerText('');
-      setError('A jornada terminou empatada. Não há joker. O vencedor do dérbi só se decide no fim, pelos jogos ganhos.');
+      setError('A jornada terminou empatada. Cada equipa soma 1 ponto. Não há joker. O vencedor do dérbi só se decide no fim, pelos jogos ganhos.');
       return;
     }
 
@@ -390,7 +391,7 @@ export default function ClubTournamentResultsModal({
 
           {outcome === 'tie' && (
             <div className="bg-amber-50 text-amber-950 text-base px-3 py-3 rounded-lg leading-relaxed">
-              Empate nesta jornada. Não há joker. O empate da jornada mantém-se; o vencedor do dérbi usa o total de jogos ganhos.
+              Empate nesta jornada. Cada equipa soma 1 ponto. Não há joker. O empate da jornada mantém-se; o vencedor do dérbi usa o total de jogos ganhos.
             </div>
           )}
 
