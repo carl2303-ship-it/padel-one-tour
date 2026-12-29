@@ -192,6 +192,15 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
   const [playerIsMember, setPlayerIsMember] = useState<boolean | null>(null);
   const [player2IsMember, setPlayer2IsMember] = useState<boolean | null>(null);
   const [clubPaymentMethod, setClubPaymentMethod] = useState<string | null>(null);
+  const [discountCodeInput, setDiscountCodeInput] = useState('');
+  const [discountApplying, setDiscountApplying] = useState(false);
+  const [discountError, setDiscountError] = useState('');
+  const [appliedDiscount, setAppliedDiscount] = useState<{
+    code: string;
+    percent: number;
+    amount: number;
+    originalAmount: number;
+  } | null>(null);
 
   const checkPlayerLevel = (
     account: PlayerAccount | null,
@@ -568,6 +577,68 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
     if (isIndividualFormat()) return p1Fee;
     const p2Fee = getPlayerFee(player2IsMember);
     return p1Fee + p2Fee;
+  };
+
+  const getPayableFee = () => {
+    if (appliedDiscount) return appliedDiscount.amount;
+    return getRegistrationFee();
+  };
+
+  const applyDiscountCode = async () => {
+    const code = discountCodeInput.trim();
+    if (!code) {
+      setDiscountError(t.registration.discountInvalid || 'Este código de desconto não é válido.');
+      return;
+    }
+    setDiscountApplying(true);
+    setDiscountError('');
+    try {
+      const response = await fetch(
+        `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/create-checkout-session`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+          },
+          body: JSON.stringify({
+            tournamentId: tournament.id,
+            categoryId: formData.categoryId || null,
+            isIndividual: isIndividualFormat(),
+            previewDiscount: true,
+            discountCode: code,
+            teamName: isIndividualFormat() ? undefined : (formData.teamName || 'preview'),
+            player1: {
+              name: formData.player1Name || 'Jogador',
+              email: formData.player1Email || 'preview@padel1.app',
+              phone: formData.player1Phone,
+            },
+            player2: isIndividualFormat() ? undefined : {
+              name: formData.player2Name || 'Parceiro',
+              email: formData.player2Email || 'preview2@padel1.app',
+              phone: formData.player2Phone,
+            },
+          }),
+        },
+      );
+      const data = await response.json();
+      if (!data.success) {
+        setAppliedDiscount(null);
+        setDiscountError(data.error || t.registration.discountInvalid || 'Este código de desconto não é válido.');
+        return;
+      }
+      setAppliedDiscount({
+        code: data.discountCode || code.toUpperCase(),
+        percent: Number(data.discountPercent) || 0,
+        amount: Number(data.amount) || 0,
+        originalAmount: Number(data.originalAmount) || getRegistrationFee(),
+      });
+    } catch {
+      setAppliedDiscount(null);
+      setDiscountError(t.registration.discountInvalid || 'Este código de desconto não é válido.');
+    } finally {
+      setDiscountApplying(false);
+    }
   };
 
   const checkMembershipFor = async (phone: string, setter: (v: boolean | null) => void) => {
@@ -1061,6 +1132,7 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
                 phone: formData.player2Phone,
               },
               organizerUserId: tournament.user_id,
+              discountCode: appliedDiscount?.code || discountCodeInput.trim() || undefined,
             }),
           }
         );
@@ -1071,12 +1143,14 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
           throw new Error(data.error || 'Failed to create checkout session');
         }
 
-        if (data.url) {
+        if (data.freeRegistration) {
+          // Código a 100% ou valor 0 após desconto: segue o fluxo de inscrição sem Stripe.
+        } else if (data.url) {
           window.location.href = data.url;
+          return;
         } else {
           throw new Error('Payment is required for this tournament');
         }
-        return;
       }
 
       const selectedCategory = categories.find(c => c.id === formData.categoryId);
@@ -1951,6 +2025,64 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
               {!canPayOnline && canPayAtClub && (
                 <p className="text-xs text-green-700 mt-2">Pagamento será efetuado diretamente no clube</p>
               )}
+
+              {canPayOnline && !(canPayAtClub && payAtClubSelected) && (
+                <div className="mt-4 border-t border-blue-200 pt-4">
+                  <label className="block text-sm font-medium text-blue-900 mb-2">
+                    {t.registration.discountCode || 'Código de desconto'}
+                  </label>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={discountCodeInput}
+                      onChange={(e) => {
+                        setDiscountCodeInput(e.target.value.toUpperCase());
+                        setAppliedDiscount(null);
+                        setDiscountError('');
+                      }}
+                      placeholder={t.registration.discountPlaceholder || 'Introduz o código'}
+                      className="flex-1 px-4 py-2 border border-gray-300 rounded-lg text-base"
+                      autoCapitalize="characters"
+                      autoCorrect="off"
+                    />
+                    <button
+                      type="button"
+                      onClick={applyDiscountCode}
+                      disabled={discountApplying}
+                      className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium disabled:opacity-50"
+                    >
+                      {discountApplying
+                        ? (t.registration.checking || 'A verificar...')
+                        : (t.registration.discountApply || 'Aplicar')}
+                    </button>
+                  </div>
+                  {discountError && (
+                    <p className="text-sm text-red-600 mt-2">{discountError}</p>
+                  )}
+                  {appliedDiscount && (
+                    <div className="mt-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                      <p className="text-sm text-green-700">
+                        {(t.registration.discountApplied || 'Código aplicado: {code} (−{percent}%)')
+                          .replace('{code}', appliedDiscount.code)
+                          .replace('{percent}', String(appliedDiscount.percent))}
+                        {' · '}
+                        <span className="font-semibold">{appliedDiscount.amount}€</span>
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAppliedDiscount(null);
+                          setDiscountCodeInput('');
+                          setDiscountError('');
+                        }}
+                        className="text-sm text-blue-700 underline"
+                      >
+                        {t.registration.discountClear || 'Remover código'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -2141,7 +2273,7 @@ export default function RegistrationLanding({ tournament, onClose }: Registratio
                 : getRegistrationFee() > 0
                   ? (canPayAtClub && (payAtClubSelected || !canPayOnline)
                       ? 'Inscrever (Pagar no Clube)'
-                      : `Pagar ${getRegistrationFee()}€`)
+                      : `Pagar ${getPayableFee()}€`)
                   : isClubTournamentFormat(tournament.format)
                     ? t.clubTournament.confirmSignup
                     : t.registration.submit

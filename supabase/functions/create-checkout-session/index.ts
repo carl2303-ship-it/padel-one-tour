@@ -6,6 +6,11 @@ import {
   isStripeCheckoutUrl,
   resolveRegistrationRedirectUrl,
 } from "./registrationRedirect.ts";
+import {
+  applyPercentDiscount,
+  lookupTournamentDiscount,
+  normalizeDiscountCode,
+} from "../_shared/tournamentDiscount.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -37,13 +42,15 @@ Deno.serve(async (req: Request) => {
       existingTeamId,
       checkoutIdempotencyKey,
       clubTeamId,
+      discountCode,
+      previewDiscount,
     } = await req.json();
 
     if (!tournamentId) {
       throw new Error("Missing required fields");
     }
 
-    if (!isIndividual && (!teamName || !player2)) {
+    if (!previewDiscount && !isIndividual && (!teamName || !player2)) {
       throw new Error("Team registrations require team name and two players");
     }
 
@@ -62,8 +69,21 @@ Deno.serve(async (req: Request) => {
       throw new Error("Tournament not found");
     }
 
+    // O dono do Stripe é sempre derivado do torneio, nunca de um ID vindo do
+    // pedido do cliente — evita usar a secret_key de outro organizador.
+    const organizerUserId = tournament.user_id;
+
+    const { data: stripeSettings } = await supabaseClient
+      .from("user_stripe_settings")
+      .select("secret_key")
+      .eq("user_id", organizerUserId)
+      .maybeSingle();
+
+    const wantsPreview = previewDiscount === true;
+    const payAtClubOnly = tournament.allow_club_payment === true && !wantsPreview;
+
     // Torneio com pagamento no clube: não criar sessão Stripe
-    if (tournament.allow_club_payment === true) {
+    if (payAtClubOnly) {
       return new Response(
         JSON.stringify({
           success: true,
@@ -75,17 +95,7 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    // O dono do Stripe é sempre derivado do torneio, nunca de um ID vindo do
-    // pedido do cliente — evita usar a secret_key de outro organizador.
-    const organizerUserId = tournament.user_id;
-
-    const { data: stripeSettings } = await supabaseClient
-      .from("user_stripe_settings")
-      .select("secret_key")
-      .eq("user_id", organizerUserId)
-      .maybeSingle();
-
-    if (!stripeSettings?.secret_key) {
+    if (!wantsPreview && !stripeSettings?.secret_key) {
       throw new Error("Tournament organizer has not configured Stripe");
     }
 
@@ -192,8 +202,8 @@ Deno.serve(async (req: Request) => {
     const p1Fee = getFeeForPlayer(p1Member);
     let totalFee = p1Fee;
 
-    if (!isIndividual && player2?.phone) {
-      const p2Member = await checkIsMember(player2.phone);
+    if (!isIndividual) {
+      const p2Member = player2?.phone ? await checkIsMember(player2.phone) : false;
       const p2Fee = getFeeForPlayer(p2Member);
       totalFee += p2Fee;
     }
@@ -203,12 +213,76 @@ Deno.serve(async (req: Request) => {
       description = isIndividual ? `${player1.name} - ${categoryName}` : `${teamName} - ${categoryName}`;
     }
 
+    const originalAmountEuros = totalFee;
+    let appliedDiscount: {
+      id: string;
+      code: string;
+      percent: number;
+    } | null = null;
+    const normalizedCode = normalizeDiscountCode(discountCode);
+
+    if (normalizedCode) {
+      if (totalFee <= 0) {
+        throw new Error("Este torneio não tem valor de inscrição para aplicar um código.");
+      }
+      const found = await lookupTournamentDiscount(supabaseClient, {
+        code: normalizedCode,
+        tournamentId,
+        organizerUserId,
+      });
+      if ("error" in found) {
+        throw new Error(found.error);
+      }
+      const percent = Number(found.row.discount_percent) || 0;
+      totalFee = applyPercentDiscount(totalFee, percent);
+      amount = Math.round(totalFee * 100);
+      appliedDiscount = {
+        id: found.row.id,
+        code: found.row.code,
+        percent,
+      };
+      description = `${description} (${found.row.code} −${percent}%)`;
+    }
+
+    if (wantsPreview) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          preview: true,
+          originalAmount: originalAmountEuros,
+          amount: totalFee,
+          discountPercent: appliedDiscount?.percent || 0,
+          discountCode: appliedDiscount?.code || null,
+          freeRegistration: totalFee <= 0,
+        }),
+        { headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
+
     if (amount === 0) {
+      if (appliedDiscount) {
+        const { data: redeemed } = await supabaseClient.rpc("redeem_tournament_discount_code", {
+          p_code_id: appliedDiscount.id,
+        });
+        if (redeemed !== true) {
+          throw new Error("Este código de desconto já atingiu o limite de utilizações.");
+        }
+        await supabaseClient.from("tournament_discount_redemptions").insert({
+          code_id: appliedDiscount.id,
+          tournament_id: tournamentId,
+          player_phone: player1?.phone || null,
+          status: "redeemed",
+          original_amount: originalAmountEuros,
+          discounted_amount: 0,
+          redeemed_at: new Date().toISOString(),
+        });
+      }
       return new Response(
         JSON.stringify({
           success: true,
           freeRegistration: true,
           message: "No payment required",
+          discountCode: appliedDiscount?.code || null,
         }),
         {
           headers: {
@@ -259,10 +333,26 @@ Deno.serve(async (req: Request) => {
           organizerUserId,
           existingTeamId: existingTeamId || "",
           clubTeamId: clubTeamId || "",
+          discountCode: appliedDiscount?.code || "",
+          discountCodeId: appliedDiscount?.id || "",
+          discountPercent: appliedDiscount ? String(appliedDiscount.percent) : "",
+          originalAmount: String(originalAmountEuros),
         },
       },
       checkoutIdempotencyKey ? { idempotencyKey: checkoutIdempotencyKey } : undefined,
     );
+
+    if (appliedDiscount) {
+      await supabaseClient.from("tournament_discount_redemptions").insert({
+        code_id: appliedDiscount.id,
+        tournament_id: tournamentId,
+        stripe_checkout_session_id: session.id,
+        player_phone: player1?.phone || null,
+        status: "pending",
+        original_amount: originalAmountEuros,
+        discounted_amount: totalFee,
+      });
+    }
 
     const sessionUrl = session.url || null;
     if (!isStripeCheckoutUrl(sessionUrl)) {

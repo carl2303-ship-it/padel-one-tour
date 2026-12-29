@@ -11,6 +11,7 @@ import { geocodeAddress } from '../lib/geocoding';
 import { notifyTournamentPlayers } from '../lib/notifyTournament';
 import OrganizerVenuePicker, { clubIdsFromOrganizerVenues } from './OrganizerVenuePicker';
 import { isClubLeagueFormat, isClubTournamentFormat } from '../lib/clubFormats';
+import TournamentDiscountCodesPanel from './TournamentDiscountCodesPanel';
 import { fetchActiveClubCourts } from '../lib/clubCourts';
 import {
   clampClubTournamentQuantity,
@@ -1437,6 +1438,13 @@ export default function EditTournamentModal({ tournament, onClose, onSuccess, is
             <p className="text-xs text-gray-500 mt-1 ml-7">
               Se ativo, os jogadores podem escolher pagar no local em vez de pagar online. Pode marcar o pagamento como pago na lista de inscritos deste torneio.
             </p>
+
+            {tournament.user_id && (
+              <TournamentDiscountCodesPanel
+                tournamentId={tournament.id}
+                organizerUserId={tournament.user_id}
+              />
+            )}
 
             <div className="flex items-center gap-3 mt-3">
               <input

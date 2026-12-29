@@ -3,6 +3,51 @@ import { createClient } from "npm:@supabase/supabase-js@2.57.4";
 import { normalizePhone as normalizePhoneDigits } from "../_shared/phoneUtils.ts";
 import { isPlayerEligibleForCategory } from "../_shared/categoryEligibility.ts";
 
+async function redeemTournamentDiscount(
+  supabase: ReturnType<typeof createClient>,
+  session: { id: string; metadata?: Record<string, string> | null },
+) {
+  const metadata = session.metadata || {};
+  const codeId = metadata.discountCodeId;
+  if (!codeId) return;
+
+  const { data: existing } = await supabase
+    .from("tournament_discount_redemptions")
+    .select("id, status")
+    .eq("stripe_checkout_session_id", session.id)
+    .maybeSingle();
+
+  if (existing?.status === "redeemed") return;
+
+  const { data: redeemed } = await supabase.rpc("redeem_tournament_discount_code", {
+    p_code_id: codeId,
+  });
+  if (redeemed !== true && existing?.status !== "pending") {
+    console.error(`Discount code ${codeId} could not be redeemed for session ${session.id}`);
+  }
+
+  if (existing?.id) {
+    await supabase
+      .from("tournament_discount_redemptions")
+      .update({
+        status: "redeemed",
+        redeemed_at: new Date().toISOString(),
+      })
+      .eq("id", existing.id);
+  } else if (metadata.tournamentId) {
+    await supabase.from("tournament_discount_redemptions").insert({
+      code_id: codeId,
+      tournament_id: metadata.tournamentId,
+      stripe_checkout_session_id: session.id,
+      player_phone: metadata.player1Phone || null,
+      status: "redeemed",
+      original_amount: Number(metadata.originalAmount || 0),
+      discounted_amount: 0,
+      redeemed_at: new Date().toISOString(),
+    });
+  }
+}
+
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
@@ -103,6 +148,10 @@ Deno.serve(async (req: Request) => {
     if (payload.type === "checkout.session.completed") {
       const session = payload.data.object;
       const metadata = session.metadata || {};
+
+      if (metadata.tournamentId && metadata.discountCodeId) {
+        await redeemTournamentDiscount(supabase, session);
+      }
 
       // ====== Handle Open Game Payments ======
       if (metadata.type === 'open_game' && metadata.gameId) {
