@@ -2,6 +2,12 @@ import { useState, useEffect } from 'react';
 import { useI18n } from '../lib/i18nContext';
 import { X, Calculator, Clock, Users, Trophy, Calendar } from 'lucide-react';
 import TimeInput24h from './TimeInput24h';
+import {
+  formatGroupSizes,
+  planIndividualGroups,
+  planTeamGroups,
+  type GroupPlan,
+} from '../lib/tournamentSimulator';
 
 type TournamentSimulatorProps = {
   onClose: () => void;
@@ -23,6 +29,7 @@ interface FormatResult {
   maxTeams: number;
   maxTeamsPerCategory: number;
   maxMatchDurationMinutes: number;
+  groupPlan: GroupPlan | null;
 }
 
 export default function TournamentSimulator({ onClose }: TournamentSimulatorProps) {
@@ -35,6 +42,8 @@ export default function TournamentSimulator({ onClose }: TournamentSimulatorProp
     numberOfCourts: 2,
     numberOfCategories: 1,
     matchDurationMinutes: 30,
+    numberOfGroups: 4,
+    deriveGroups: false,
   });
 
   const [results, setResults] = useState<FormatResult[]>([]);
@@ -104,35 +113,32 @@ export default function TournamentSimulator({ onClose }: TournamentSimulatorProp
 
     let maxTeamsForFormat = 0;
     let maxTeamsPerCategoryForFormat = 0;
+    let groupPlan: GroupPlan | null = null;
+    const requestedGroups = formData.deriveGroups ? null : Math.max(1, formData.numberOfGroups || 1);
 
-    if (
-      format === 'groups_knockout' ||
-      format === 'individual_groups_knockout' ||
-      format === 'mixed_american'
-    ) {
-      // Para formatos com grupos, tentar diferentes configurações
+    if (format === 'groups_knockout') {
+      groupPlan = planTeamGroups(maxMatchesPerCategory, requestedGroups);
+      if (groupPlan) {
+        maxTeamsForFormat = groupPlan.participants;
+        maxTeamsPerCategoryForFormat = groupPlan.participants;
+      }
+    } else if (format === 'individual_groups_knockout') {
+      groupPlan = planIndividualGroups(maxMatchesPerCategory, requestedGroups);
+      if (groupPlan) {
+        maxTeamsForFormat = groupPlan.participants;
+        maxTeamsPerCategoryForFormat = groupPlan.participants;
+      }
+    } else if (format === 'mixed_american') {
       for (let numGroups = 2; numGroups <= 8; numGroups++) {
         for (let teamsPerGroup = 3; teamsPerGroup <= 8; teamsPerGroup++) {
-          // Jogos de grupos: numGroups * (teamsPerGroup * (teamsPerGroup - 1)) / 2
           const groupMatches = numGroups * (teamsPerGroup * (teamsPerGroup - 1)) / 2;
-          
-          // Calcular jogos de knockout (estimativa conservadora)
-          const qualifiedPerGroup = 2; // Assumir 2 qualificados por grupo
-          const totalQualified = numGroups * qualifiedPerGroup;
+          const totalQualified = numGroups * 2;
           let knockoutMatches = 0;
-          
-          if (totalQualified >= 16) {
-            knockoutMatches = 15; // Oitavos
-          } else if (totalQualified >= 8) {
-            knockoutMatches = 7; // Quartos
-          } else if (totalQualified >= 4) {
-            knockoutMatches = 3; // Meias
-          } else if (totalQualified >= 2) {
-            knockoutMatches = 1; // Final
-          }
-          
+          if (totalQualified >= 16) knockoutMatches = 15;
+          else if (totalQualified >= 8) knockoutMatches = 7;
+          else if (totalQualified >= 4) knockoutMatches = 3;
+          else if (totalQualified >= 2) knockoutMatches = 1;
           const totalMatchesNeeded = (groupMatches + knockoutMatches) * formData.numberOfCategories;
-          
           if (totalMatchesNeeded <= maxMatchesTotal) {
             const totalTeams = numGroups * teamsPerGroup;
             if (totalTeams > maxTeamsForFormat) {
@@ -166,6 +172,7 @@ export default function TournamentSimulator({ onClose }: TournamentSimulatorProp
       maxTeams: maxTeamsForFormat * formData.numberOfCategories,
       maxTeamsPerCategory: maxTeamsPerCategoryForFormat,
       maxMatchDurationMinutes: matchDuration,
+      groupPlan,
     };
   };
 
@@ -275,6 +282,32 @@ export default function TournamentSimulator({ onClose }: TournamentSimulatorProp
 
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-2">
+                  Número de Grupos *
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  required={!formData.deriveGroups}
+                  disabled={formData.deriveGroups}
+                  value={formData.numberOfGroups}
+                  onChange={(e) => setFormData({ ...formData, numberOfGroups: parseInt(e.target.value) || 1 })}
+                  className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent disabled:bg-gray-100"
+                />
+                <label className="mt-2 flex items-center gap-2 text-sm text-gray-700">
+                  <input
+                    type="checkbox"
+                    checked={formData.deriveGroups}
+                    onChange={(e) => setFormData({ ...formData, deriveGroups: e.target.checked })}
+                  />
+                  Derivar o número de grupos
+                </label>
+                <p className="mt-2 text-xs text-gray-500">
+                  Grupo de 3 duplas = 3 jogos. Grupo de 4 = 6 jogos. Os restantes tamanhos usam o mesmo todos-contra-todos.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">
                   Duração de Cada Jogo (minutos) *
                 </label>
                 <select
@@ -307,6 +340,8 @@ export default function TournamentSimulator({ onClose }: TournamentSimulatorProp
                     <tr className="bg-gray-100 border-b-2 border-gray-300">
                       <th className="px-4 py-3 text-left text-sm font-semibold text-gray-700">Formato</th>
                       <th className="px-4 py-3 text-center text-sm font-semibold text-gray-700">Máx. Jogos</th>
+                      <th className="px-4 py-3 text-center text-sm font-semibold text-gray-700">Grupos</th>
+                      <th className="px-4 py-3 text-center text-sm font-semibold text-gray-700">Jogos necessários</th>
                       <th className="px-4 py-3 text-center text-sm font-semibold text-gray-700">Máx. Equipas/Jogadores</th>
                       <th className="px-4 py-3 text-center text-sm font-semibold text-gray-700">Máx. por Categoria</th>
                       <th className="px-4 py-3 text-center text-sm font-semibold text-gray-700">Duração Jogo (min)</th>
@@ -325,6 +360,16 @@ export default function TournamentSimulator({ onClose }: TournamentSimulatorProp
                         </td>
                         <td className="px-4 py-3 text-center text-sm font-bold text-blue-600">
                           {result.maxMatches}
+                        </td>
+                        <td className="px-4 py-3 text-center text-sm text-gray-800">
+                          {result.groupPlan
+                            ? `${result.groupPlan.numberOfGroups}${result.groupPlan.derived ? ' (derivado)' : ''} · ${formatGroupSizes(result.groupPlan.sizes)}`
+                            : '—'}
+                        </td>
+                        <td className="px-4 py-3 text-center text-sm text-gray-800">
+                          {result.groupPlan
+                            ? `${result.groupPlan.groupMatches} grupos + ${result.groupPlan.knockoutMatches} finais = ${result.groupPlan.totalMatches}`
+                            : '—'}
                         </td>
                         <td className="px-4 py-3 text-center text-sm font-bold text-green-600">
                           {result.maxTeams}
