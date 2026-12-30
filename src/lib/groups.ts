@@ -1841,6 +1841,9 @@ export async function advanceKnockoutWinner(
     return;
   }
 
+  const cuadroHandled = await advanceCuadroBMatches(allMatches, completedMatch, winnerIds, loserIds, isIndividual);
+  if (cuadroHandled) return;
+
   const ro16Rounds = ['round_of_16'];
   const semifinalRounds = ['semifinal', 'semi_final', '1st_semifinal'];
   const quarterfinalRounds = ['quarterfinal', 'quarter_final'];
@@ -2185,6 +2188,82 @@ export async function advanceKnockoutWinner(
     }
   }
 
+}
+
+const CUADRO_B_ORDER = [
+  'cuadro_b_round_of_32',
+  'cuadro_b_round_of_16',
+  'cuadro_b_quarter_final',
+  'cuadro_b_semi_final',
+  'cuadro_b_final',
+];
+
+const MAIN_FIRST_ROUND_ALIASES: string[][] = [
+  ['round_of_128'],
+  ['round_of_64'],
+  ['round_of_32'],
+  ['round_of_16'],
+  ['quarter_final', 'quarterfinal'],
+  ['semi_final', 'semifinal'],
+];
+
+async function advanceCuadroBMatches(
+  allMatches: any[],
+  completedMatch: any,
+  winnerIds: { p1: string | null; p2: string | null; team: string | null },
+  loserIds: { p1: string | null; p2: string | null; team: string | null },
+  isIndividual: boolean
+): Promise<boolean> {
+  const bMatches = allMatches.filter((m) => String(m.round || '').startsWith('cuadro_b_'));
+  if (bMatches.length === 0) return false;
+
+  const round = String(completedMatch.round || '');
+  const writeSlot = async (matchId: string, firstSlot: boolean, ids: typeof winnerIds) => {
+    const updateData: Record<string, string | null> = {};
+    if (isIndividual) {
+      if (firstSlot) {
+        updateData.player1_individual_id = ids.p1;
+        updateData.player2_individual_id = ids.p2;
+      } else {
+        updateData.player3_individual_id = ids.p1;
+        updateData.player4_individual_id = ids.p2;
+      }
+    } else if (firstSlot) {
+      updateData.team1_id = ids.team;
+    } else {
+      updateData.team2_id = ids.team;
+    }
+    await supabase.from('matches').update(updateData).eq('id', matchId);
+  };
+
+  if (round.startsWith('cuadro_b_')) {
+    const orderIndex = CUADRO_B_ORDER.indexOf(round);
+    const nextRound = orderIndex >= 0 ? CUADRO_B_ORDER[orderIndex + 1] : null;
+    if (!nextRound) return true;
+    const current = bMatches.filter((m) => m.round === round).sort((a, b) => a.match_number - b.match_number);
+    const next = bMatches.filter((m) => m.round === nextRound).sort((a, b) => a.match_number - b.match_number);
+    const matchIndex = current.findIndex((m) => m.id === completedMatch.id);
+    if (matchIndex < 0 || next.length === 0) return true;
+    const target = next[Math.floor(matchIndex / 2)];
+    if (target) await writeSlot(target.id, matchIndex % 2 === 0, winnerIds);
+    return true;
+  }
+
+  const present = new Set(allMatches.map((m) => m.round));
+  const firstAliases = MAIN_FIRST_ROUND_ALIASES.find((aliases) => aliases.some((name) => present.has(name)));
+  if (!firstAliases || !firstAliases.includes(round)) return false;
+
+  const firstRoundMatches = allMatches
+    .filter((m) => firstAliases.includes(m.round))
+    .sort((a, b) => a.match_number - b.match_number);
+  const firstBRound = CUADRO_B_ORDER.find((name) => bMatches.some((m) => m.round === name));
+  if (!firstBRound) return false;
+  const entry = bMatches.filter((m) => m.round === firstBRound).sort((a, b) => a.match_number - b.match_number);
+  const matchIndex = firstRoundMatches.findIndex((m) => m.id === completedMatch.id);
+  if (matchIndex < 0 || entry.length === 0) return false;
+  const target = entry[Math.floor(matchIndex / 2)];
+  if (target) await writeSlot(target.id, matchIndex % 2 === 0, loserIds);
+  return false;
 }
 
 export type TeamQualificationConfig = {

@@ -34,6 +34,7 @@ import { selectInChunks } from '../lib/selectInChunks';
 import type { TeamStats, MatchData } from '../lib/groups';
 import { scheduleMultipleCategories, validateGeneratedSchedule } from '../lib/multiCategoryScheduler';
 import { MATCH_DURATION_OPTIONS } from '../lib/matchDuration';
+import KnockoutPhaseDurationFields from './KnockoutPhaseDurationFields';
 import { scheduleCategoryRoundRobin } from '../lib/categoryRoundRobinScheduler';
 import { updateLeagueStandings, calculateIndividualFinalPositions } from '../lib/leagueStandings';
 import { exportTournamentPDF } from '../lib/pdfExport';
@@ -1432,7 +1433,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
       const [categoriesResult, teamsResult, confrontationsResult, standingsResult] = await Promise.all([
         supabase
           .from('tournament_categories')
-          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, knockout_match_duration_minutes, has_third_place_match, accepted_levels, min_level, max_level')
+          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, knockout_match_duration_minutes, knockout_round_durations, has_cuadro_b, has_third_place_match, accepted_levels, min_level, max_level')
           .eq('tournament_id', tournament.id)
           .order('name'),
         supabase
@@ -1468,7 +1469,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
           : Promise.resolve({ data: [] as unknown[], error: null }),
         supabase
           .from('tournament_categories')
-          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, knockout_match_duration_minutes, registration_fee, member_price, non_member_price, swiss_rounds, has_third_place_match, accepted_levels, min_level, max_level, game_format')
+          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, knockout_match_duration_minutes, knockout_round_durations, has_cuadro_b, registration_fee, member_price, non_member_price, swiss_rounds, has_third_place_match, accepted_levels, min_level, max_level, game_format')
           .eq('tournament_id', tournament.id)
           .order('name'),
       ]);
@@ -1499,7 +1500,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
           .order('match_number', { ascending: true }),
         supabase
           .from('tournament_categories')
-          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, knockout_match_duration_minutes, registration_fee, member_price, non_member_price, swiss_rounds, has_third_place_match, accepted_levels, min_level, max_level')
+          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, knockout_match_duration_minutes, knockout_round_durations, has_cuadro_b, registration_fee, member_price, non_member_price, swiss_rounds, has_third_place_match, accepted_levels, min_level, max_level')
           .eq('tournament_id', tournament.id)
           .order('name')
       ]);
@@ -1782,7 +1783,7 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
           .order('match_number', { ascending: true }),
         supabase
           .from('tournament_categories')
-          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, knockout_match_duration_minutes, registration_fee, member_price, non_member_price, swiss_rounds, has_third_place_match, accepted_levels, min_level, max_level')
+          .select('id, name, format, number_of_groups, max_teams, knockout_stage, qualified_per_group, rounds, court_names, category_schedule, match_duration_minutes, knockout_match_duration_minutes, knockout_round_durations, has_cuadro_b, registration_fee, member_price, non_member_price, swiss_rounds, has_third_place_match, accepted_levels, min_level, max_level')
           .eq('tournament_id', tournament.id)
           .order('name')
       ]);
@@ -6253,6 +6254,9 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
               const catSchedule = (category as any).category_schedule || null;
               const catMatchDuration = (category as any).match_duration_minutes || null;
               const catKnockoutDuration = (category as any).knockout_match_duration_minutes || null;
+              const catHasCuadroB = (category as any).has_cuadro_b === true || (category as any).has_cuadro_b === false
+                ? (category as any).has_cuadro_b
+                : currentTournament.has_cuadro_b === true;
               const catFormat = schedFormat || 'single_elimination';
               
               // Para groups_knockout, criar knockoutTeams TBD baseados no knockoutStage
@@ -6284,7 +6288,9 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
                 categorySchedule: catSchedule,
                 matchDurationMinutes: catMatchDuration,
                 knockoutMatchDurationMinutes: catKnockoutDuration,
+                knockoutRoundDurations: (category as any).knockout_round_durations || null,
                 hasThirdPlace: (category as any).has_third_place_match ?? true,
+                hasCuadroB: catHasCuadroB,
               };
             });
           
@@ -6299,7 +6305,8 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
             [],
             dailySchedules,
             allCourtNames,
-            knockoutMatchDuration
+            knockoutMatchDuration,
+            currentTournament.knockout_round_durations || null
           );
           
           // Converter o resultado (Map<categoryId, ScheduledMatch[]>) em matchesToInsert
@@ -6346,7 +6353,8 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
             tournamentKnockoutStage,
             outdoorCourtIndices,
             tournamentHasThirdPlace,
-            knockoutMatchDuration
+            knockoutMatchDuration,
+            currentTournament.has_cuadro_b === true
           );
           
           matchesToInsert = teamMatches.map(m => {
@@ -6424,9 +6432,11 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
             category_schedule: (c as any).category_schedule || null,
             match_duration_minutes: (c as any).match_duration_minutes || null,
             knockout_match_duration_minutes: (c as any).knockout_match_duration_minutes || null,
+            knockout_round_durations: (c as any).knockout_round_durations || null,
           })),
           matchDuration,
-          knockoutMatchDuration
+          knockoutMatchDuration,
+          currentTournament.knockout_round_durations || null
         );
         validation.warnings.unshift(...scheduleWarnings);
 
@@ -8145,6 +8155,31 @@ export default function TournamentDetail({ tournament, onBack }: TournamentDetai
                       {t.tournament.knockoutMatchDurationHelper}
                     </p>
                   </div>
+                  <KnockoutPhaseDurationFields
+                    value={currentTournament.knockout_round_durations}
+                    emptyLabel={t.tournament.knockoutMatchDurationSame}
+                    hint={t.tournament.knockoutPhaseDurationHint}
+                    onChange={async (next) => {
+                      const updated = { ...currentTournament, knockout_round_durations: next };
+                      setCurrentTournament(updated);
+                      await supabase.from('tournaments').update({ knockout_round_durations: next }).eq('id', currentTournament.id);
+                    }}
+                  />
+                  {(currentTournament.format === 'single_elimination' || currentTournament.format === 'groups_knockout') && (
+                    <label className="flex items-center gap-2 text-sm text-gray-700">
+                      <input
+                        type="checkbox"
+                        checked={currentTournament.has_cuadro_b === true}
+                        onChange={async (e) => {
+                          const checked = e.target.checked;
+                          const updated = { ...currentTournament, has_cuadro_b: checked };
+                          setCurrentTournament(updated);
+                          await supabase.from('tournaments').update({ has_cuadro_b: checked }).eq('id', currentTournament.id);
+                        }}
+                      />
+                      <span title={t.tournament.cuadroBHelp}>{t.tournament.cuadroB}</span>
+                    </label>
+                  )}
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {isSwissTeams ? (

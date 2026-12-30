@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { supabase, TournamentCategory, CategoryScheduleEntry } from '../lib/supabase';
 import { fetchActiveClubCourts } from '../lib/clubCourts';
 import { useI18n } from '../lib/i18nContext';
+import KnockoutPhaseDurationFields from './KnockoutPhaseDurationFields';
 import { X, Plus, Trash2, Edit2, Calendar, Clock } from 'lucide-react';
 
 type ManageCategoriesModalProps = {
@@ -28,6 +29,8 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
     category_schedule: [] as CategoryScheduleEntry[],
     match_duration_minutes: null as number | null,
     knockout_match_duration_minutes: null as number | null,
+    knockout_round_durations: null as TournamentCategory['knockout_round_durations'],
+    has_cuadro_b: false,
     has_third_place_match: true,
     accepted_levels: [] as string[],
     min_level: null as number | null,
@@ -184,6 +187,8 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
         category_schedule: newCategory.category_schedule.length > 0 ? newCategory.category_schedule : null,
         match_duration_minutes: newCategory.match_duration_minutes || null,
         knockout_match_duration_minutes: newCategory.knockout_match_duration_minutes || null,
+        knockout_round_durations: newCategory.knockout_round_durations || null,
+        has_cuadro_b: newCategory.has_cuadro_b,
         has_third_place_match: newCategory.has_third_place_match,
         accepted_levels: newCategory.accepted_levels.length > 0 ? newCategory.accepted_levels : null,
         min_level: newCategory.min_level,
@@ -209,6 +214,8 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
         category_schedule: [],
         match_duration_minutes: null,
         knockout_match_duration_minutes: null,
+        knockout_round_durations: null,
+        has_cuadro_b: false,
         has_third_place_match: true,
         accepted_levels: [],
         min_level: null,
@@ -296,6 +303,8 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
         category_schedule: editingCategory.category_schedule && editingCategory.category_schedule.length > 0 ? editingCategory.category_schedule : null,
         match_duration_minutes: editingCategory.match_duration_minutes || null,
         knockout_match_duration_minutes: editingCategory.knockout_match_duration_minutes || null,
+        knockout_round_durations: editingCategory.knockout_round_durations || null,
+        has_cuadro_b: editingCategory.has_cuadro_b === true,
         has_third_place_match: (editingCategory as any).has_third_place_match ?? true,
         accepted_levels: editingCategory.accepted_levels && editingCategory.accepted_levels.length > 0 ? editingCategory.accepted_levels : null,
         min_level: editingCategory.min_level ?? null,
@@ -660,6 +669,23 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
                     className="w-full max-w-xs px-3 py-1.5 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                   />
                 </div>
+
+                <KnockoutPhaseDurationFields
+                  value={newCategory.knockout_round_durations}
+                  emptyLabel={t.tournament.knockoutMatchDurationSame}
+                  hint={t.tournament.knockoutPhaseDurationHint}
+                  onChange={(next) => setNewCategory({ ...newCategory, knockout_round_durations: next })}
+                />
+                {(tournamentFormat === 'single_elimination' || tournamentFormat === 'groups_knockout') && (
+                  <label className="flex items-center gap-2 text-sm text-gray-700">
+                    <input
+                      type="checkbox"
+                      checked={newCategory.has_cuadro_b}
+                      onChange={(e) => setNewCategory({ ...newCategory, has_cuadro_b: e.target.checked })}
+                    />
+                    <span title={t.tournament.cuadroBHelp}>{t.tournament.cuadroB}</span>
+                  </label>
+                )}
 
                 {/* Lista de slots de schedule */}
                 {newCategory.category_schedule.map((entry, idx) => (
@@ -1037,6 +1063,23 @@ export default function ManageCategoriesModal({ tournamentId, onClose, onCategor
                                 className="w-full max-w-xs px-3 py-1.5 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                               />
                             </div>
+
+                            <KnockoutPhaseDurationFields
+                              value={editingCategory.knockout_round_durations}
+                              emptyLabel={t.tournament.knockoutMatchDurationSame}
+                              hint={t.tournament.knockoutPhaseDurationHint}
+                              onChange={(next) => setEditingCategory({ ...editingCategory, knockout_round_durations: next })}
+                            />
+                            {(tournamentFormat === 'single_elimination' || tournamentFormat === 'groups_knockout') && (
+                              <label className="flex items-center gap-2 text-sm text-gray-700">
+                                <input
+                                  type="checkbox"
+                                  checked={editingCategory.has_cuadro_b === true}
+                                  onChange={(e) => setEditingCategory({ ...editingCategory, has_cuadro_b: e.target.checked })}
+                                />
+                                <span title={t.tournament.cuadroBHelp}>{t.tournament.cuadroB}</span>
+                              </label>
+                            )}
 
                             {(editingCategory.category_schedule || []).map((entry, idx) => (
                               <div key={idx} className="flex items-center gap-2 bg-white p-2 rounded border border-gray-200">

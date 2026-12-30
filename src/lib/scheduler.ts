@@ -1,3 +1,5 @@
+import { appendCuadroBMatches } from './cuadroB';
+
 export interface Team {
   id: string;
   name: string;
@@ -232,7 +234,8 @@ export function generateTournamentSchedule(
   knockoutStage: string = 'semifinals',
   outdoorCourtIndices: Set<number> = new Set(),
   hasThirdPlace: boolean = true,
-  knockoutMatchDurationMinutes: number | null = null
+  knockoutMatchDurationMinutes: number | null = null,
+  hasCuadroB: boolean = false
 ): ScheduledMatch[] {
   const sortedTeams = [...teams].sort((a, b) => (a.seed || 0) - (b.seed || 0));
   const matches: ScheduledMatch[] = [];
@@ -241,11 +244,11 @@ export function generateTournamentSchedule(
     : matchDurationMinutes;
 
   if (format === 'single_elimination') {
-    return generateSingleEliminationSchedule(sortedTeams, numberOfCourts, startDate, dailyStartTime, dailyEndTime, knockoutDuration, !!skipLaterRounds, dailySchedules);
+    return generateSingleEliminationSchedule(sortedTeams, numberOfCourts, startDate, dailyStartTime, dailyEndTime, knockoutDuration, !!skipLaterRounds, dailySchedules, hasCuadroB);
   } else if (format === 'round_robin') {
     return generateRoundRobinSchedule(sortedTeams, numberOfCourts, startDate, dailyStartTime, dailyEndTime, matchDurationMinutes, dailySchedules, outdoorCourtIndices);
   } else if (format === 'groups_knockout') {
-    return generateGroupStageSchedule(sortedTeams, numberOfCourts, startDate, dailyStartTime, dailyEndTime, matchDurationMinutes, dailySchedules, knockoutStage, outdoorCourtIndices, hasThirdPlace, knockoutDuration);
+    return generateGroupStageSchedule(sortedTeams, numberOfCourts, startDate, dailyStartTime, dailyEndTime, matchDurationMinutes, dailySchedules, knockoutStage, outdoorCourtIndices, hasThirdPlace, knockoutDuration, hasCuadroB);
   }
 
   return matches;
@@ -259,7 +262,8 @@ function generateSingleEliminationSchedule(
   endTime: string,
   matchDurationMinutes: number,
   skipLaterRounds: boolean = false,
-  dailySchedules: DailySchedule[] = []
+  dailySchedules: DailySchedule[] = [],
+  hasCuadroB: boolean = false
 ): ScheduledMatch[] {
   const matches: ScheduledMatch[] = [];
   const teamCount = teams.length;
@@ -338,6 +342,58 @@ function generateSingleEliminationSchedule(
     globalTimeSlot += Math.ceil(matchesInRound / numberOfCourts);
   }
 
+  if (!hasCuadroB) return matches;
+  return scheduleAppendedCuadroB(matches, numberOfCourts, startDate, startTime, endTime, matchDurationMinutes, dailySchedules, globalTimeSlot);
+}
+
+function scheduleAppendedCuadroB(
+  matches: ScheduledMatch[],
+  numberOfCourts: number,
+  startDate: string,
+  startTime: string,
+  endTime: string,
+  matchDurationMinutes: number,
+  dailySchedules: DailySchedule[],
+  startSlot: number
+): ScheduledMatch[] {
+  const withB = appendCuadroBMatches(matches);
+  const added = withB.slice(matches.length);
+  const [startHour, startMinute] = startTime.split(':').map(Number);
+  const [endHour, endMinute] = endTime.split(':').map(Number);
+  const startTotal = startHour * 60 + startMinute;
+  let available = (endHour * 60 + (endMinute || 0)) - startTotal;
+  if (available <= 0) available = (24 * 60 - startTotal) + (endHour * 60 + (endMinute || 0));
+  const slotsPerDay = Math.max(1, Math.floor(available / matchDurationMinutes));
+  const [year, month, day] = startDate.split('-').map(Number);
+
+  added.forEach((match, index) => {
+    const slotIndex = startSlot + Math.floor(index / numberOfCourts);
+    const court = ((index % numberOfCourts) + 1).toString();
+    const totalMinutes = (slotIndex % slotsPerDay) * matchDurationMinutes;
+    const daysFromStart = Math.floor(slotIndex / slotsPerDay);
+    const daySchedule = getDaySchedule(
+      toLocalDateStr(new Date(year, month - 1, day + daysFromStart)),
+      dailySchedules,
+      startTime,
+      endTime
+    );
+    const [dayStartHour, dayStartMinute] = daySchedule.start_time.split(':').map(Number);
+    const scheduledTime = new Date(
+      year,
+      month - 1,
+      day + daysFromStart,
+      dayStartHour + Math.floor(totalMinutes / 60),
+      dayStartMinute + (totalMinutes % 60),
+      0,
+      0
+    );
+    matches.push({
+      ...match,
+      match_number: matches.length + 1,
+      scheduled_time: scheduledTime.toISOString(),
+      court,
+    });
+  });
   return matches;
 }
 
@@ -521,7 +577,8 @@ function generateGroupStageSchedule(
   knockoutStage: string = 'semifinals',
   outdoorCourtIndices: Set<number> = new Set(),
   hasThirdPlace: boolean = true,
-  knockoutMatchDurationMinutes: number = matchDurationMinutes
+  knockoutMatchDurationMinutes: number = matchDurationMinutes,
+  hasCuadroB: boolean = false
 ): ScheduledMatch[] {
 
   const teamsByGroup = new Map<string, Team[]>();
@@ -788,12 +845,30 @@ function generateGroupStageSchedule(
   addKnockoutMatch('semifinal', '2');
   advanceTime();
 
-  if (hasThirdPlace) {
+  const firstRoundIsSemis = knockoutStage === 'semifinals';
+  if (hasThirdPlace && !(hasCuadroB && firstRoundIsSemis)) {
     addKnockoutMatch('3rd_place', '1');
   }
-  addKnockoutMatch('final', hasThirdPlace ? '2' : '1');
+  addKnockoutMatch('final', hasThirdPlace && !(hasCuadroB && firstRoundIsSemis) ? '2' : '1');
+
+  if (hasCuadroB) {
+    advanceTime();
+    const withB = appendCuadroBMatches(scheduledMatches);
+    const added = withB.slice(scheduledMatches.length);
+    added.forEach((match, index) => {
+      const courtIdx = index % numberOfCourts;
+      scheduledMatches.push({
+        ...match,
+        match_number: globalMatchNumber++,
+        scheduled_time: knockoutTime.toISOString(),
+        court: (courtIdx + 1).toString(),
+      });
+      if (courtIdx === numberOfCourts - 1 || index === added.length - 1) advanceTime();
+    });
+  }
 
   const knockoutCount = scheduledMatches.length - matchesBefore;
+  void knockoutCount;
   
   return scheduledMatches;
 }

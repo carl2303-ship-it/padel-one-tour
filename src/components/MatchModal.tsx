@@ -967,7 +967,8 @@ export default function MatchModal({ tournamentId, tournament, matchId, onClose,
           );
 
           const teamKnockoutRounds = [
-            'round_of_16', 'quarterfinal', 'quarter_final', 'semifinal', 'semi_final'
+            'round_of_16', 'quarterfinal', 'quarter_final', 'semifinal', 'semi_final',
+            'cuadro_b_round_of_32', 'cuadro_b_round_of_16', 'cuadro_b_quarter_final', 'cuadro_b_semi_final', 'cuadro_b_final'
           ];
           if (teamKnockoutRounds.includes(currentMatch.round) && theMatchId) {
             await advanceKnockoutWinner(

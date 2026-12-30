@@ -30,6 +30,14 @@ export type Tournament = {
   match_duration_minutes?: number;
   /** Optional knockout duration (QF/SF/F). NULL = same as match_duration_minutes. */
   knockout_match_duration_minutes?: number | null;
+  knockout_round_durations?: {
+    round_of_32?: number | null;
+    round_of_16?: number | null;
+    quarterfinal?: number | null;
+    semifinal?: number | null;
+    final?: number | null;
+  } | null;
+  has_cuadro_b?: boolean | null;
   image_url?: string;
   user_id?: string;
   teams_per_group?: number;
@@ -111,7 +119,15 @@ export type TournamentCategory = {
   court_names?: string[] | null;
   category_schedule?: CategoryScheduleEntry[] | null; // Schedule per category (day/time)
   match_duration_minutes?: number | null; // Per-category match duration (overrides tournament default)
-  knockout_match_duration_minutes?: number | null; // Per-category knockout duration (QF/SF/F)
+  knockout_match_duration_minutes?: number | null;
+  knockout_round_durations?: {
+    round_of_32?: number | null;
+    round_of_16?: number | null;
+    quarterfinal?: number | null;
+    semifinal?: number | null;
+    final?: number | null;
+  } | null;
+  has_cuadro_b?: boolean | null;
   has_third_place_match?: boolean; // false = sem pequena final (3º/4º)
   accepted_levels?: string[] | null;
   min_level?: number | null;

@@ -1,7 +1,8 @@
 import { Team, ScheduledMatch, DailySchedule } from './scheduler';
 import { generateAmericanSchedule } from './americanScheduler';
 import { CategoryScheduleEntry } from './supabase';
-import { isKnockoutRound } from './matchDuration';
+import { isKnockoutRound, resolveMatchDurationMinutes, type KnockoutRoundDurations } from './matchDuration';
+import { appendCuadroBMatches } from './cuadroB';
 
 interface CategoryScheduleRequest {
   categoryId: string;
@@ -16,7 +17,9 @@ interface CategoryScheduleRequest {
   categorySchedule?: CategoryScheduleEntry[] | null;
   matchDurationMinutes?: number | null;
   knockoutMatchDurationMinutes?: number | null;
+  knockoutRoundDurations?: KnockoutRoundDurations | null;
   hasThirdPlace?: boolean;
+  hasCuadroB?: boolean;
 }
 
 function getDaySchedule(date: string, dailySchedules: DailySchedule[], defaultStart: string, defaultEnd: string): { start_time: string; end_time: string; court_names?: string[] } {
@@ -162,7 +165,8 @@ export function scheduleMultipleCategories(
   existingMatches: ScheduledMatch[] = [],
   dailySchedules: DailySchedule[] = [],
   allCourtNames: string[] = [],
-  knockoutMatchDurationMinutes: number | null = null
+  knockoutMatchDurationMinutes: number | null = null,
+  knockoutRoundDurations: KnockoutRoundDurations | null = null
 ): Map<string, ScheduledMatch[]> {
   const day1Info = calculateSlotsForDay(startDate, dailySchedules, dailyStartTime, dailyEndTime, matchDurationMinutes);
   
@@ -335,10 +339,23 @@ export function scheduleMultipleCategories(
     const time = match.scheduled_time;
     const court = match.court;
     const existingCat = (match as ScheduledMatch & { category_id?: string | null }).category_id;
-    const existingIsKo = isKnockoutRound(match.round);
-    const existingDuration = existingIsKo
-      ? (existingCat ? categoryKnockoutDurationMap.get(existingCat) : null) || knockoutMatchDurationMinutes || matchDurationMinutes
-      : (existingCat ? categoryDurationMap.get(existingCat) : null) || matchDurationMinutes;
+    const existingCategory = existingCat ? categories.find((cat) => cat.categoryId === existingCat) : undefined;
+    const existingDuration = resolveMatchDurationMinutes(
+      match.round,
+      {
+        match_duration_minutes: matchDurationMinutes,
+        knockout_match_duration_minutes: knockoutMatchDurationMinutes,
+        knockout_round_durations: knockoutRoundDurations,
+      },
+      existingCategory
+        ? {
+            match_duration_minutes: existingCategory.matchDurationMinutes,
+            knockout_match_duration_minutes: existingCategory.knockoutMatchDurationMinutes,
+            knockout_round_durations: existingCategory.knockoutRoundDurations,
+          }
+        : null,
+      matchDurationMinutes
+    );
     markCourtBusy(court, time, existingDuration);
 
     const playerIds = getMatchPlayerIds(match);
@@ -361,14 +378,38 @@ export function scheduleMultipleCategories(
       ? Math.max(category.teams.length - 1, 7)
       : (category.rounds || 7);
 
-    const matches = generateCategoryMatches(category.teams, category.format, numberOfCourts, matchDurationMinutes, 0, category.isAmerican || false, calculatedRounds, startDate);
+    const generated = generateCategoryMatches(
+      category.teams,
+      category.format,
+      numberOfCourts,
+      matchDurationMinutes,
+      0,
+      category.isAmerican || false,
+      calculatedRounds,
+      startDate,
+      category.hasCuadroB === true && category.format === 'single_elimination'
+    );
+    const matches = generated;
     const groupDuration = categoryDurationMap.get(category.categoryId) || matchDurationMinutes;
-    const koDurationForCat = categoryKnockoutDurationMap.get(category.categoryId) || groupDuration;
+    const durationFor = (round: string) => resolveMatchDurationMinutes(
+      round,
+      {
+        match_duration_minutes: matchDurationMinutes,
+        knockout_match_duration_minutes: knockoutMatchDurationMinutes,
+        knockout_round_durations: knockoutRoundDurations,
+      },
+      {
+        match_duration_minutes: category.matchDurationMinutes,
+        knockout_match_duration_minutes: category.knockoutMatchDurationMinutes,
+        knockout_round_durations: category.knockoutRoundDurations,
+      },
+      groupDuration
+    );
     matches.forEach(match => {
       allMatches.push({
         ...match,
         categoryId: category.categoryId,
-        duration: isKnockoutRound(match.round) ? koDurationForCat : groupDuration
+        duration: durationFor(match.round)
       });
     });
 
@@ -381,13 +422,14 @@ export function scheduleMultipleCategories(
         currentMatchCount,
         category.isIndividualFormat || false,
         category.knockoutStage || 'semifinals',
-        category.hasThirdPlace ?? true
+        category.hasThirdPlace ?? true,
+        category.hasCuadroB === true
       );
       knockoutMatches.forEach(match => {
         allMatches.push({
           ...match,
           categoryId: category.categoryId,
-          duration: categoryKnockoutDurationMap.get(category.categoryId) || matchDurationMinutes
+          duration: durationFor(match.round)
         });
       });
     }
@@ -750,10 +792,10 @@ export function scheduleMultipleCategories(
   // Only advance categoryLastKOTime between tiers, not within the same tier.
   const SCHEDULE_TIERS = [
     ['round_of_32'],
-    ['round_of_16'],
-    ['quarter_final', 'quarterfinal'],
-    ['5th_semi', 'semi_final', 'semifinal'],
-    ['consolation', '3rd_place', '5th_place', '7th_place', 'final'],
+    ['round_of_16', 'cuadro_b_round_of_16'],
+    ['quarter_final', 'quarterfinal', 'cuadro_b_quarter_final'],
+    ['5th_semi', 'semi_final', 'semifinal', 'cuadro_b_semi_final'],
+    ['consolation', '3rd_place', '5th_place', '7th_place', 'final', 'cuadro_b_final'],
   ];
 
   // Build ordered list of tiers that actually have matches
@@ -781,7 +823,8 @@ export function scheduleMultipleCategories(
     const lastKOTime = categoryLastKOTime.get(categoryId);
     let ts = 0;
     if (lastGroupTime) ts = Math.max(ts, new Date(lastGroupTime).getTime() + catDuration * 60 * 1000);
-    if (lastKOTime) ts = Math.max(ts, new Date(lastKOTime).getTime() + koDuration * 60 * 1000);
+    if (lastKOTime) ts = Math.max(ts, new Date(lastKOTime).getTime());
+    void koDuration;
     return ts;
   };
 
@@ -846,8 +889,9 @@ export function scheduleMultipleCategories(
                 scheduledMatches.get(categoryId)!.push({ ...matchData, scheduled_time: timeStr, court: courtName });
                 scheduledMatchIds.add(matchId);
                 markCourtBusy(courtName, timeStr, koDuration);
+                const endIso = new Date(new Date(timeStr).getTime() + koDuration * 60000).toISOString();
                 const prevMax = roundMaxTimePerCat.get(categoryId);
-                if (!prevMax || timeStr > prevMax) roundMaxTimePerCat.set(categoryId, timeStr);
+                if (!prevMax || endIso > prevMax) roundMaxTimePerCat.set(categoryId, endIso);
                 if (!busyPlayers.has(timeStr)) busyPlayers.set(timeStr, new Set());
                 koPlayerIds.forEach(id => busyPlayers.get(timeStr)!.add(id));
                 return true;
@@ -962,8 +1006,9 @@ export function scheduleMultipleCategories(
           scheduledMatchIds.add(matchId);
           markCourtBusy(courtName || assignedCourt.toString(), timeStr, matchDuration);
 
+          const endIso = new Date(new Date(timeStr).getTime() + matchDuration * 60000).toISOString();
           const prevMax = roundMaxTimePerCat.get(categoryId);
-          if (!prevMax || timeStr > prevMax) roundMaxTimePerCat.set(categoryId, timeStr);
+          if (!prevMax || endIso > prevMax) roundMaxTimePerCat.set(categoryId, endIso);
 
           if (!busyPlayers.has(timeStr)) busyPlayers.set(timeStr, new Set());
           koPlayerIds.forEach(id => busyPlayers.get(timeStr)!.add(id));
@@ -1178,6 +1223,7 @@ export interface ValidatorCategory {
   category_schedule?: CategoryScheduleEntry[] | null;
   match_duration_minutes?: number | null;
   knockout_match_duration_minutes?: number | null;
+  knockout_round_durations?: KnockoutRoundDurations | null;
 }
 
 /**
@@ -1195,7 +1241,8 @@ export function validateGeneratedSchedule(
   numberOfCourts: number,
   categoriesInfo: ValidatorCategory[],
   globalMatchDurationMinutes: number = 30,
-  globalKnockoutDurationMinutes: number | null = null
+  globalKnockoutDurationMinutes: number | null = null,
+  globalKnockoutRoundDurations: KnockoutRoundDurations | null = null
 ): ScheduleValidationResult {
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -1253,9 +1300,17 @@ export function validateGeneratedSchedule(
     if (!Number.isFinite(startMs)) continue;
     const cat = m.category_id ? categoryById.get(m.category_id) : undefined;
     const isKo = isKnockoutRound(m.round);
-    const durationMin = isKo
-      ? (cat?.knockout_match_duration_minutes || globalKnockoutDurationMinutes || cat?.match_duration_minutes || globalMatchDurationMinutes)
-      : (cat?.match_duration_minutes || globalMatchDurationMinutes);
+    const durationMin = resolveMatchDurationMinutes(
+      m.round,
+      {
+        match_duration_minutes: globalMatchDurationMinutes,
+        knockout_match_duration_minutes: globalKnockoutDurationMinutes,
+        knockout_round_durations: globalKnockoutRoundDurations,
+      },
+      cat || null,
+      globalMatchDurationMinutes
+    );
+    void isKo;
     const endMs = startMs + durationMin * 60000;
     const key = m.court || '';
     if (!intervalsByCourt.has(key)) intervalsByCourt.set(key, []);
@@ -1345,13 +1400,14 @@ export function validateGeneratedSchedule(
   return { errors, warnings };
 }
 
-function generateCategoryMatches(teams: Team[], format: string, numberOfCourts: number, matchDurationMinutes: number, matchNumberOffset: number = 0, isAmerican: boolean = false, rounds: number = 7, startDate: string = '2024-01-01'): ScheduledMatch[] {
+function generateCategoryMatches(teams: Team[], format: string, numberOfCourts: number, matchDurationMinutes: number, matchNumberOffset: number = 0, isAmerican: boolean = false, rounds: number = 7, startDate: string = '2024-01-01', hasCuadroB: boolean = false): ScheduledMatch[] {
   if (format === 'single_elimination') {
   }
   const sortedTeams = [...teams].sort((a, b) => (a.seed || 0) - (b.seed || 0));
 
   if (format === 'single_elimination') {
-    return generateSingleEliminationMatches(sortedTeams, matchNumberOffset);
+    const generated = generateSingleEliminationMatches(sortedTeams, matchNumberOffset);
+    return hasCuadroB ? appendCuadroBMatches(generated) : generated;
   } else if (format === 'groups_knockout' || format === 'groups') {
     return generateGroupKnockoutMatches(sortedTeams, numberOfCourts, matchDurationMinutes);
   } else if (format === 'individual_groups_knockout') {
@@ -1529,7 +1585,8 @@ function generateSingleEliminationMatchesWithOptions(
   matchNumberOffset: number = 0,
   isIndividualFormat: boolean = false,
   knockoutStage: 'final' | 'semifinals' | 'quarterfinals' | 'round_of_16' = 'semifinals',
-  hasThirdPlace: boolean = true
+  hasThirdPlace: boolean = true,
+  hasCuadroB: boolean = false
 ): ScheduledMatch[] {
   const matches: ScheduledMatch[] = [];
   const teamCount = teams.length;
@@ -1640,7 +1697,10 @@ function generateSingleEliminationMatchesWithOptions(
 
     // Classificação (pequena final + 5º/7º): só quando hasThirdPlace
     // Sem flag → apenas quadro principal (oitavos/quartos/meias/final)
-    if (hasThirdPlace && rounds >= 2) {
+    // Com Cuadro B, os derrotados da primeira ronda vão para o Cuadro B.
+    const firstRoundIsSemis = rounds === 2;
+    const firstRoundIsQuarters = rounds === 3;
+    if (hasThirdPlace && rounds >= 2 && !(hasCuadroB && firstRoundIsSemis)) {
       matches.push({
         round: '3rd_place',
         match_number: matchNumber++,
@@ -1651,7 +1711,7 @@ function generateSingleEliminationMatchesWithOptions(
       });
     }
 
-    if (hasThirdPlace && rounds >= 3) {
+    if (hasThirdPlace && rounds >= 3 && !(hasCuadroB && firstRoundIsQuarters)) {
       // 2 x 5th_semi: QF losers play each other
       matches.push({
         round: '5th_semi',
@@ -1690,6 +1750,9 @@ function generateSingleEliminationMatchesWithOptions(
     }
   }
 
+  if (hasCuadroB && !isIndividualFormat) {
+    return appendCuadroBMatches(matches);
+  }
   return matches;
 }
 
